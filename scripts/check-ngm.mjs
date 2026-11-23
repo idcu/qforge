@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /* check-ngm.mjs —— 消费方公共模块接线自检（零第三方依赖）
  *
- * 断言四件事：
- *   1. ngm.json 的每条依赖 ↔ ngm.lock 的模块条目一一对应，版本一致；
+ * 断言五件事：
+ *   1. ngm.json 的 schemaVersion 为 3、每条依赖 ↔ ngm.lock 的模块条目一一对应，版本一致；
  *   2. ngm.vendor 下的物理模块目录与 lock 一一对应，无未登记模块；
  *   3. 源码/入口里出现的 ngm.vendor 路径都能归到已登记的 subPath；
- *   4. .ngm-version 与 lockfileVersion 2.0.0 存在且格式合理。
+ *   4. .ngm-version 与 lockfileVersion 3.0.0 存在且格式合理；
+ *   5. lock 条目的 requiredBy 为数组（lock v3 恒写依赖图的直接边）。
  *
  * 只读；不调用 ngm，不访问网络。CI 与本地测试都可直接运行。
  */
@@ -24,7 +25,8 @@ const ROOT = rootIdx >= 0 && ARGS[rootIdx + 1]
 const SELFTEST = ARGS.includes('--selftest');
 const REPO_SLUG = 'gitee:idcu/ngm-repo';
 const VENDOR_REPO = 'gitee.com/idcu/ngm-repo';
-const LOCKFILE_VERSION = '2.0.0';
+const LOCKFILE_VERSION = '3.0.0';
+const PROJECT_SCHEMA_VERSION = 3;
 const errors = [];
 const warnings = [];
 
@@ -126,6 +128,9 @@ if (!fs.existsSync(versionFile)) {
 }
 
 if (project && lock) {
+  if (project.schemaVersion !== PROJECT_SCHEMA_VERSION) {
+    fail(`ngm.json schemaVersion 应为 ${PROJECT_SCHEMA_VERSION}，实际 ${project.schemaVersion}`);
+  }
   const declared = new Map();
   for (const d of project.dependencies || []) {
     if (d.name !== REPO_SLUG) {
@@ -157,6 +162,9 @@ if (project && lock) {
   if (!lock.dependencies || !Array.isArray(lock.dependencies)) {
     fail('ngm.lock 缺少 dependencies 数组');
   } else {
+    if (lock.version !== 1) {
+      fail(`ngm.lock version 应为 1，实际 ${lock.version}`);
+    }
     if (lock.lockfileVersion !== LOCKFILE_VERSION) {
       fail(`ngm.lock lockfileVersion 应为 ${LOCKFILE_VERSION}，实际 ${lock.lockfileVersion}`);
     }
@@ -179,6 +187,7 @@ if (project && lock) {
       if (!/^sha256:[0-9a-f]{64}$/.test(String(d.moduleDigest))) fail(`${d.subPath} 缺少合法 moduleDigest：${d.moduleDigest}`);
       if (!/^(sha1|sha256):[0-9a-f]{40,64}$/.test(String(d.subtreeOid))) fail(`${d.subPath} 缺少合法 subtreeOid：${d.subtreeOid}`);
       if (d.vendorPath !== VENDOR_REPO) fail(`${d.subPath} 的 vendorPath 应为 ${VENDOR_REPO}，实际 ${d.vendorPath}`);
+      if (!Array.isArray(d.requiredBy)) fail(`${d.subPath} 的 requiredBy 应为数组（lock v3 必写）`);
       locked.set(d.subPath, d);
     }
 
