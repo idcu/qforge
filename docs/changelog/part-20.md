@@ -1,9 +1,9 @@
-# 变更档案 · 第 20 卷（4 条）
+# 变更档案 · 第 20 卷（5 条）
 
 > 这是 `CHANGELOG.internal.md` 的历史分卷，内容为**逐次提交的原始记录**，只搬运、不改写。
 > 按 sha 检索用 `git log -S<sha>` 或在本目录内搜索；按主题检索从根文件的分卷索引进入。
 
-> 覆盖条目：`a25e4c1` · `26e3682` · `bbaa41f` · v1.0.3 发版
+> 覆盖条目：`a25e4c1` · `26e3682` · `bbaa41f` · `d992156` · v1.0.3 发版
 
 ## `a25e4c1` · perf(sw): 命中先走精确匹配，去掉每请求的全表扫描
 
@@ -72,3 +72,26 @@
 - `scripts/sw-baseline.json` 随 CACHE 与 122 个 js/css 摘要重建。
 - 发布台账由 `node scripts/check-release.mjs --release` 写回 `1.0.3 / qforge-v89 / 2026-11-14`（日期取 UTC）。
 - 发版前干净工作区跑完整 `npm run verify`（64 门禁、41 个运行项、6441 断言）通过；tag `v1.0.3` 与 `main` 同推，线上与仓库逐字节核验。
+
+---
+
+## `d992156` · chore(ngm): 升级 6 个公共模块到 schema v3 新 tag
+
+**背景**：消费方模块清单与 lock 已迁到 schema v3，但 6 个 `gitee:idcu/ngm-repo` 依赖仍停在旧 tag；`xlsx-read` / `zip` 的上游化安全补丁（超限附表跳过、流式解压上限）也只在 ngm-repo 的新版本里。旧版本不影响现有行为，但会让消费矩阵持续报“落后”，且拿不到补丁。
+
+**核心改动**
+- 依赖升级：`core/assets 0.2.1`、`core/util 0.3.1`、`format/dsv 0.3.1`、`format/xlsx-read 0.3.2`、`format/xml-lite 0.2.1`、`format/zip 0.2.1`；`ngm.lock` 重建为 lock v3，commit/digest 指向新 tag。
+- `scripts/check-ngm.mjs`：`lockfileVersion` 断言 2.0.0 → 3.0.0，新增 `schemaVersion=3`、lock `version=1`、`requiredBy` 数组三项检查。
+- `.ngm-version` → `0.103.0-dev.2`；`sw.js` CACHE `qforge-v94 → qforge-v95`，`scripts/sw-baseline.json` 按 122 个 js/css 摘要重建。
+- `qforge` 的 XLSX 导入走 `readSheets`，不消费 `skipOversizedSheets`，因此补丁升级对其行为无影响；`vendor-public.js` 重新生成 `public/vendor` 后 e2e 通过。
+
+**验证数据**
+- `ngm verify --content`：**6/6 ok**（升级前同样 6/6，但版本落后）。
+- `check-ngm`：OK（6 declared / 6 locked / 6 vendor modules）。
+- `npm run verify`：**exit 0**（41 个运行项 / 6547 断言 / 64 门禁；docs 静态校验与 discipline 全绿）。
+- `npm run e2e`：**PASS**（0 断言失败，耗时 4067 ms）。
+- 首屏实测 95 文件 / **331.0 KB gzip / 883.1 KB raw**（较升级前 +0.3 KB gzip / +0.8 KB raw，来自 vendor 清单与补丁文件）。
+
+**遗留 TODO / 风险**
+- 首屏体积仍高于 260 KiB 预警线（距硬上限 12.7 KB），属既有观测项。
+- ngm 0.103 dev 没有 GitHub release 资产；若 CI 启用可选 `ngm-verify`，需自带与 `.ngm-version` 匹配的二进制。
