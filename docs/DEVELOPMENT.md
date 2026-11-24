@@ -22,7 +22,7 @@
 | 版本号 | 唯一事实源 | 谁必须跟着走 | 谁不用管它 |
 | --- | --- | --- | --- |
 | **应用版本** | `package.json` 的 `version` 与 `QB.CONFIG.VERSION`（两处必须逐字相等） | 每次对外发版 +1；`check-release.mjs` 强制两处一致，并据此对账 `sw.js` 的 `CACHE` 与 `docs/release-ledger.json` | —— |
-| **ngm 工具链版本** | `.ngm-version` | 只在升级 ngm CLI / 重新 vendor 工具链时变；只要求是合法 semver | 不随应用发版；应用版本回退与它无关 |
+| **ngm 工具链版本** | `.ngm-version` | 只在升级 ngm CLI / 重新 vendor 工具链时变；当前钉住正式版 `0.103.0`（只要求是合法 semver） | 不随应用发版；应用版本回退与它无关 |
 | **ngm 工程清单版本** | `ngm.json` 的 `version` | ngm 工程自身的清单演进（需要时才动） | 与应用版本无关，发版时**不要**顺手改；`check-ngm.mjs` 也不拿它与应用版本比对 |
 
 **门禁边界**（避免以后误加规则）：`check-release.mjs` 只比对「应用版本 ↔ `CONFIG.VERSION` ↔ 台账 / SW 缓存」，不读 `ngm.json` 与 `.ngm-version`；`check-ngm.mjs` 只比对「`ngm.json` ↔ `ngm.lock` ↔ `ngm.vendor` ↔ 适配层清单」，不比对任何版本号大小。两者互不引用，也不存在「三号一致」的判据。

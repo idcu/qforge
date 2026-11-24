@@ -45,5 +45,8 @@
   "vendor": {
     "mode": "local",
     "linkMode": "copy"
+  },
+  "supplyChain": {
+    "trustPolicy": "no-downgrade"
   }
 }

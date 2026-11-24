@@ -11,6 +11,7 @@
     "check:bundles": "node scripts/check-bundle-size.mjs",
     "check:release": "node scripts/check-release.mjs",
     "check:ngm": "node scripts/check-ngm.mjs",
+    "ngm:explain": "ngm run --explain verify:fast",
     "docs:links": "node scripts/docs-links.mjs",
     "docs:check": "node scripts/docs-check.mjs --static",
     "bench": "node --expose-gc scripts/bench.mjs --assert",

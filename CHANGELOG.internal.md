@@ -11,6 +11,14 @@
 
 ---
 
+## 2026-11-24 · 基于 ngm v0.103.0 的升级
+
+- `.ngm-version`：`0.103.0-dev.3` → `0.103.0`（正式稳定版，GitHub Release 已提供二进制资产）。
+- `ngm.json`：新增 `supplyChain.trustPolicy: no-downgrade`，update 时拒绝把已有依赖从 commit/dirDigest 退到 tag/branch。
+- `package.json`：新增 opt-in `ngm:explain`（`ngm run --explain verify:fast`，只读查看 pre/main/post 计划，不执行脚本）。
+- 新增 `verify --receipt` / `build --provenance` / `engines.expectedVersion|expectedDigest|supportsMinify` 属 v0.103.0 能力，但本仓是静态站点、无 ngm build 产物，**不接入**（避免无回执文件时 CI 误红）。
+- 验证：`check-ngm OK (6 declared, 6 locked, 6 vendor modules, 6 referenced modules, ngm 0.103.0)`；`ngm verify --content` 6/6 match；`ngm run --explain` 只读计划输出正常。
+
 
 ## 待办与立项（未实施）
 

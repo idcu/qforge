@@ -127,7 +127,7 @@ node scripts/check-discipline.mjs --strict
 
 ## 6. 硬约束（违反即门禁红或数据事故）
 
-- **零依赖**：不引入任何第三方运行时库；xlsx 解析由 vendored 的 `@idcu/format-xlsx-read` 提供，docx 解析/写入仍在项目侧。版本以 `ngm.lock` 为准，升级走 `ngm.json` / `check-ngm`。
+- **零依赖**：不引入任何第三方运行时库；xlsx 解析由 vendored 的 `@idcu/format-xlsx-read` 提供，docx 解析/写入仍在项目侧。版本以 `ngm.lock` 为准，升级走 `ngm.json` / `check-ngm`。工具链钉住 ngm 正式版 `0.103.0`（`.ngm-version`），并启用 `supplyChain.trustPolicy: no-downgrade`；`npm run ngm:explain` 可在不执行脚本的前提下预览 `verify:fast` 的 pre/main/post 计划（需 PATH 上有匹配版本的 ngm）。
 - **CSP 三处同步**：跨源后端 / WebDAV / URL 导入需同时改 `index.html` 的 CSP meta、`scripts/lib/security-headers.mjs` 的 `CSP`、`CONFIG.NETWORK.CSP_CONNECT_ALLOWLIST`。`script-src 'self'`，禁内联脚本与 `eval`。
 - **静态文件不暴露数据/开发文件**：参考服务拒绝点目录、`scripts`、`qforge-evaluation`、`CHANGELOG.internal.md`，并按绝对路径拒绝后端 `dataDir`。
 - **键布局唯一事实源**是 `js/data/contracts.js` 的 `QB.KEYS`；任何模块不得手拼 `user:` / `meta:` 前缀。
