@@ -36,11 +36,26 @@ node --expose-gc scripts/bench.mjs --scale=50000   # 可选规模测量（LocalS
 > 数字顶替）。跳过行仍打印 ✓ 前缀并写明「跳过判定」与原因、计入声明总数，但不参与判定——这是唯一一处按
 > Node 版本跳过的门禁，新增其它版本/平台跳过项时必须在本段逐条列出，禁止静默绿。
 
-> **待办（P0-08 第 3 条，2026-11-30）**：首屏口径已在 P0-03a 固化（文本 CRLF→LF 归一、读数行随带
-> Node/zlib 版本、基线 `firstScreen` 与 raw 纳入比对），但**跨 Node 版本（24 vs 26）的首屏 gzip 对照尚未取到**：
-> 本机只有 Node 26，Node 24 腿由 CI 六格矩阵（`.github/workflows/test.yml`）覆盖。**待 CI 六格取 24 vs 26
-> 对照后**，把两组首屏 gzip 读数一并落档并确认差异在判据容差内；在此之前不写本地伪读数（当前 Node 26
-> 实测值见 `docs/CURRENT-STATE.md` §1）。
+> **待办（P0-08 第 3 条，2026-11-30；同日补采集入口）**：首屏口径已在 P0-03a 固化（文本 CRLF→LF 归一、读数行随带
+> Node/zlib 版本、基线 `firstScreen` 与 raw 纳入比对），但**跨 Node 版本（24 vs 26）的首屏对照仍未取到**：
+> 本机只有 Node 26，**不写伪造读数**。
+> **采集入口（只打印、不判定）**：`node scripts/docs-check.mjs --print-first-screen` 只测量并打印一行
+> `FIRST_SCREEN node=… zlib=… files=… scripts=… gzipKB=… rawKB=…` 后 exit 0——不比对基线、不读套件、不跑 bench，
+> **不构成判据**，不改变任何门禁的红绿。CI 已在 `logic-tests` 矩阵的 `24` 与 `26` 两格（`Asia/Shanghai`）各加一步跑它。
+> **怎么取**：Actions → `test` → `logic-tests (24, Asia/Shanghai)` / `logic-tests (26, Asia/Shanghai)` → 展开步骤
+> 「首屏读数（…，只打印）」→ 抄下 `FIRST_SCREEN` 那一行（含 node / zlib 版本）。**看的就是这一行**，其它步骤输出不用管。
+> **取了之后**：两组读数写进 [BENCH-DATA.md](BENCH-DATA.md) 的新 D 条目；若两版在 0.1 KB 显示精度内一致，直接标注
+> "24 vs 26 一致"；若不同，先判断是 zlib 版本差异还是内容差异——**刷新基线必须单独授权**，不得顺手 `--write`。
+> 本机现状（只有 Node 26）：**待 CI 实跑取值**；当前 Node 26 实测见 `docs/CURRENT-STATE.md` §1。
+
+> **50k 规模操作（可复跑，不是门禁）**：`node scripts/coldstart-breakdown.mjs --target=http --sizes=50000 --rounds=1`
+> 在真实浏览器里按真实链路跑「CSV 导入（解析 + 落库）→ 1000 题逐题评分 → 全量导出 JSON/CSV/XLSX → 配额估算」；
+> 结果打印在 `规模操作：` 行，原文写进 `.screenshots/breakdown/result-http.json` 的 `results[].scaleOps`。
+> 默认只在 size ≥ 50000 时追加（`--scale-ops` 强制、`--no-scale-ops` 关闭）；脚本是手动工具，**不进 CI、不设门禁、不新增判据**。
+> 口径注意：规模操作跑在**播种会话**里，此时夹具库（50k）与导入库（50k）共存，所以比 D-18 的一次性隔离测量慢
+> （heap 与索引都翻倍）。2026-11-30 改完脚本后的本机复跑（Edge · 1 轮）：导入 2 470 ms（解析 1 221 / 落库 1 249，50 000 题）、
+> 评分 P50 1.7 / P95 3.0 ms、导出 JSON 1 042 / CSV 96 / XLSX 834 ms（34.7 / 9.5 / 62.1 MB）、序列化 97.8 MB 占配额 0.09%。
+> 隔离口径的原始读数见 [BENCH-DATA.md](BENCH-DATA.md) D-18。
 
 > **`--expose-gc` 是门禁前提**：不带该参数时 `heapUsed` 增量含未回收垃圾，`heapUsed ≤ 40MB` 门禁不可信——
 > 同一基线 `740512e` 的独立 worktree 实测 **91.07MB**（同样超限），并非代码回归。CI（`.github/workflows/test.yml`）

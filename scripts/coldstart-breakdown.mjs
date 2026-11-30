@@ -9,6 +9,9 @@
  *   node scripts/coldstart-breakdown.mjs --target=http --sizes=1000,10000,50000
  *   node scripts/coldstart-breakdown.mjs --target=file
  *   node scripts/coldstart-breakdown.mjs --target=file --path=.screenshots/wt-71/index.html
+ *   node scripts/coldstart-breakdown.mjs --target=http --sizes=50000 --rounds=1   # 50k 规模操作（导入/评分/导出/配额）
+ * 规模操作默认只在 size ≥ 50000 时追加；--scale-ops 强制、--no-scale-ops 关闭。
+ * 本脚本是手动测量工具，**不进 CI、不设门禁、不新增判据**；读数只落 result-<target>.json。
  * 产物：.screenshots/breakdown/{result-<target>.json,run.log}
  */
 import fs from 'node:fs';
@@ -24,6 +27,12 @@ const SIZES = argOf('sizes', '1000,10000,50000').split(',').map(Number).filter((
 const ROUNDS = Math.max(1, Number(argOf('rounds', '3')) || 3);
 const ENTRY = argOf('path', 'index.html');
 const PORT = Number(argOf('port', '8816')) || 8816;
+/* 规模操作（P0-08 收口后的可复跑入口）：导入 / 评分 / 导出 / 配额。
+ * 默认只在 size ≥ 50000 时跑（对应 --sizes=50000 口径）；--scale-ops 强制、--no-scale-ops 关闭。
+ * 手动脚本，不进 CI、不设门禁、不新增判据；读数写进 result-<target>.json 的 results[].scaleOps。 */
+const OPS_MODE = process.argv.includes('--scale-ops') ? 'force'
+  : process.argv.includes('--no-scale-ops') ? 'off' : 'auto';
+const OPS_MIN_SIZE = 50000;
 const OUT = path.join(ROOT, '.screenshots', 'breakdown');
 fs.mkdirSync(OUT, { recursive: true });
 const runLog = [];
@@ -324,6 +333,85 @@ function decompose(round) {
 
 function median(a) { const b = a.slice().sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; }
 
+/* 规模操作：与 2026-11-30 一次性 50k 测量同口径（BENCH-DATA D-18），只是搬进本脚本可复跑。
+ * 全部走真实链路：runImport → insertMany → SRSStore.grade → ExporterFormats.build*。 */
+function scaleOpsExpr(N) {
+  return `(async () => {
+    const N = ${N}, GRADES = Math.min(1000, N);
+    const pct = (a, p) => a.length ? a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))] : null;
+    try {
+      const out = { import: null, grade: null, export: null, quota: null };
+      /* ① 导入：CSV N 行（真实解析链 + 真实落库 + 回读校验） */
+      const head = '题型,题目,选项A,选项B,选项C,选项D,答案,解析,分类,难度,标签,来源';
+      const lines = [head];
+      for (let i = 1; i <= N; i++) {
+        lines.push('单选,第' + i + '题：规模操作夹具题干，用于导入/评分/导出的可复跑测量。,选项甲,选项乙,选项丙,选项丁,A,解析文本,压测,1,标签A、标签B,压测来源');
+      }
+      const csv = lines.join('\\r\\n');
+      const tl0 = performance.now();
+      await QB.Loader.ensure(['import']);
+      const loadMs = performance.now() - tl0;
+      const t0 = performance.now();
+      const parsed = await QB.Importers.runImport({ name: 'scale-' + N + '.csv', text: csv });
+      const t1 = performance.now();
+      const bank = await QB.DB.banks.create({ name: '规模操作 ' + N + ' ' + Date.now(), description: 'coldstart-ops', category: 'bench' });
+      const t2 = performance.now();
+      const ins = await QB.DB.questions.insertMany(bank.id, parsed.questions, { dedupe: true });
+      const t3 = performance.now();
+      out.import = { csvChars: csv.length, csvBytes: new Blob([csv]).size, loadMs: loadMs,
+        parseMs: t1 - t0, createBankMs: t2 - t1, writeMs: t3 - t2, totalMs: t3 - t0,
+        parsed: parsed.questions.length, inserted: ins && ins.inserted, count: await QB.DB.questions.count(bank.id) };
+      /* ② 评分：GRADES 题逐题（真实热路径，含状态 + 日志一次提交） */
+      const list = await QB.DB.questions.list(bank.id, { offset: 0, limit: GRADES });
+      const lat = [];
+      for (let i = 0; i < list.items.length; i++) {
+        const s = performance.now();
+        await QB.SRSStore.grade(bank.id, list.items[i], QB.SRS.RATINGS.good);
+        lat.push(performance.now() - s);
+      }
+      out.grade = { n: lat.length, p50: pct(lat, 0.5), p95: pct(lat, 0.95), max: lat.length ? Math.max.apply(null, lat) : null };
+      /* ③ 导出：全量 JSON / CSV / XLSX */
+      const tx0 = performance.now();
+      await QB.Loader.ensure(['export']);
+      const exportLoadMs = performance.now() - tx0;
+      const all = await QB.DB.questions.list(bank.id, { offset: 0, limit: N });
+      const b = await QB.DB.banks.get(bank.id);
+      const payload = { kind: 'bank', bank: b || { name: 'scale' }, entries: all.items.map((q) => ({ question: q, meta: null })) };
+      const e = { items: all.items.length, exportLoadMs: exportLoadMs };
+      let t = performance.now();
+      const js = QB.ExporterFormats.buildJSON(payload);
+      e.jsonMs = performance.now() - t; e.jsonBytes = new Blob([js]).size;
+      t = performance.now();
+      const csvOut = QB.ExporterFormats.buildCSV(payload);
+      e.csvMs = performance.now() - t; e.csvBytes = new Blob([csvOut]).size;
+      t = performance.now();
+      const xl = QB.ExporterFormats.buildXLSX(payload);
+      e.xlsxMs = performance.now() - t; e.xlsxBytes = xl.byteLength;
+      out.export = e;
+      /* ④ 配额：浏览器 estimate（只当趋势）+ 应用侧序列化估算（选地址用这个） */
+      const est = await navigator.storage.estimate().catch(() => null);
+      const store = await QB.Store.estimate().catch(() => null);
+      out.quota = { estimate: est, storeEstimate: store && store.bytes,
+        quotaPct: (est && store && est.quota) ? (store.bytes / est.quota) * 100 : null };
+      return out;
+    } catch (err) {
+      return { error: String((err && err.message) || err) };
+    }
+  })()`;
+}
+
+function opsSummary(o) {
+  if (!o || o.error) return '未测：' + ((o && o.error) || 'n/a');
+  const r = (v) => (v == null ? 'n/a' : Math.round(v * 10) / 10);
+  const mb = (v) => (v == null ? 'n/a' : (v / 1024 / 1024).toFixed(1) + ' MB');
+  return '导入 ' + r(o.import.totalMs) + ' ms（解析 ' + r(o.import.parseMs) + ' / 落库 ' + r(o.import.writeMs) + '，' + o.import.count + ' 题）'
+    + ' · 评分 P50 ' + r(o.grade.p50) + ' / P95 ' + r(o.grade.p95) + ' ms（' + o.grade.n + ' 题）'
+    + ' · 导出 JSON ' + r(o.export.jsonMs) + ' / CSV ' + r(o.export.csvMs) + ' / XLSX ' + r(o.export.xlsxMs) + ' ms'
+    + '（' + mb(o.export.jsonBytes) + ' / ' + mb(o.export.csvBytes) + ' / ' + mb(o.export.xlsxBytes) + '）'
+    + ' · 序列化 ' + mb(o.quota.storeEstimate) + '，占配额 '
+    + (o.quota.quotaPct == null ? 'n/a' : o.quota.quotaPct.toFixed(2) + '%');
+}
+
 async function measureTarget({ urlOf, label, size }) {
   const result = { target: TARGET, label, size, rounds: [] };
   log(`--- ${label} / ${size}：${urlOf} ---`);
@@ -341,6 +429,12 @@ async function measureTarget({ urlOf, label, size }) {
     const seed = await seedS.ev(seedExpr(size), { awaitPromise: true, timeout: 900000 });
     result.seed = seed;
     log('  播种：' + JSON.stringify(seed).slice(0, 220));
+    // 规模操作（默认 ≥50k 才跑；手动脚本，不判定）
+    if (OPS_MODE !== 'off' && (OPS_MODE === 'force' || size >= OPS_MIN_SIZE)) {
+      const ops = await seedS.ev(scaleOpsExpr(size), { awaitPromise: true, timeout: 900000 });
+      result.scaleOps = ops;
+      log('  规模操作：' + opsSummary(ops));
+    }
     await browser.send('Target.closeTarget', { targetId: seedS.targetId });
     await sleep(500);
     for (let r = 0; r < ROUNDS; r++) {

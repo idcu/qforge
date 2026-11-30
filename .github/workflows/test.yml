@@ -97,6 +97,12 @@ jobs:
           node-version: ${{ matrix.node-version }}
       - name: 时区确认（${{ matrix.tz }}）
         run: node -e "console.log('TZ=' + (process.env.TZ || 'system-default'))"
+      # P0-08 第 3 条：首屏读数的跨 Node 版本对照（24 vs 26）。
+      # 只打印、不比对、不判定——不参与红绿，也不改变任何门禁判据。
+      # 取数：Actions → test → logic-tests (24|26, Asia/Shanghai) → 本步骤日志搜 `FIRST_SCREEN`。
+      - name: 首屏读数（Node ${{ matrix.node-version }} / ${{ matrix.tz }}，只打印）
+        if: (matrix.node-version == '24' || matrix.node-version == '26') && matrix.tz == 'Asia/Shanghai'
+        run: node scripts/docs-check.mjs --print-first-screen
       # 单步跑全量：与本地 `npm test` 同一条命令、同一套件集合。
       # 逐套件步骤曾长期停留在 24/30——新增套件忘了加步骤时，缺的那些在 CI 里根本不跑，
       # 而 job 仍是绿的。test-all 自带逐套件断言数比对（见 scripts/test-all.mjs），

@@ -102,6 +102,19 @@ function firstScreenProblems(base, live) {
   return out;
 }
 
+/* ---------- 2b. 只读打印模式（P0-08 第 3 条：跨 Node 版本首屏对照） ----------
+ * CI 的每个 Node 版本各跑一次 `--print-first-screen`，就得到该版本本机的首屏读数；
+ * 它不比对基线、不读套件、不跑 bench，**不构成判据**，也不改变任何门禁的红绿。
+ * 取数方式见 docs/BENCH.md §0「跨 Node 版本对照」待办块。 */
+if (ARGS.has('--print-first-screen')) {
+  const fs0 = measureFirstScreen();
+  console.log('FIRST_SCREEN node=' + fs0.measure.node + ' zlib=' + fs0.measure.zlib
+    + ' files=' + fs0.files + ' scripts=' + fs0.scripts
+    + ' gzipKB=' + fs0.gzipKB + ' rawKB=' + fs0.rawKB);
+  console.log('（只读打印，不参与判定；同一命令在 CI 的 24 / 26 两格各跑一次即可对照）');
+  process.exit(0);
+}
+
 /* ---------- 3. 断言数（live/write 实测；static 取基线） ---------- */
 function measureSuiteCounts() {
   const counts = {};
