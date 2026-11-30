@@ -110,8 +110,8 @@
     return n ? sum / n : Infinity;
   }
 
-  /** 中心差分数值梯度（21 维，与权重维数一致） */
-  function gradient(weights, seqs) {
+  /** 中心差分数值梯度（21 维，与权重维数一致）；每维一个让出点，供主线程分片 */
+  function* gradientSteps(weights, seqs) {
     const grad = new Array(weights.length).fill(0);
     for (let i = 0; i < weights.length; i++) {
       const eps = Math.max(Math.abs(weights[i]), 0.01) * EPS_P;
@@ -119,9 +119,12 @@
       const wm = weights.slice(); wm[i] -= eps;
       grad[i] = (loss(wp, seqs) - loss(wm, seqs)) / (2 * eps);
       if (!isFinite(grad[i])) grad[i] = 0;
+      yield grad;
     }
     return grad;
   }
+
+
 
   function clampWeights(w) {
     return w.map((v, i) => Math.min(BOUNDS[i][1], Math.max(BOUNDS[i][0], v)));
@@ -132,7 +135,7 @@
    * weights 是训练过程中【历史最佳】权重（loss 最低点快照），而非最后一轮：
    * 保证采纳的权重与其声称的 loss 一致（旧实现返回最后一轮、却报历史最低 loss）。
    */
-  function optimize(seqs, opts) {
+  function* optimizeSteps(seqs, opts) {
     opts = opts || {};
     const iters = opts.iterations || ITERATIONS;
     const w = clampWeights((opts.initWeights || QB.FSRS.DEFAULT_W).slice());
@@ -141,7 +144,7 @@
     const v = new Array(w.length).fill(0);
     let bestLoss = loss(w, seqs);
     for (let it = 1; it <= iters; it++) {
-      const g = gradient(w, seqs);
+      const g = yield* gradientSteps(w, seqs);
       for (let i = 0; i < w.length; i++) {
         m[i] = 0.9 * m[i] + 0.1 * g[i];
         v[i] = 0.999 * v[i] + 0.001 * g[i] * g[i];
@@ -152,9 +155,12 @@
       }
       const next = loss(w, seqs);
       if (isFinite(next) && next < bestLoss) { bestLoss = next; bestW = w.slice(); }
+      yield it;
     }
     return { weights: bestW, loss: bestLoss, iterations: iters };
   }
+
+
 
   /** 序列中的 again（r=1）总次数（含首次评分；用于判断留出集是否有失败信号） */
   function againInSeqs(seqs) {
@@ -205,7 +211,7 @@
     return true;
   }
 
-  function computeTrain(revlog, opts) {
+  function* computeTrainSteps(revlog, opts) {
     opts = opts || {};
     const baselineWeights = opts.initWeights || QB.FSRS.DEFAULT_W; // 门控/回退基线（默认官方）
     const startWeights = opts.startWeights || baselineWeights;      // 优化起点（增量热启动）
@@ -232,7 +238,8 @@
     const trainSeqs = sampleSequences(trainRaw, subsample);
 
     const defaultTrainLoss = loss(baselineWeights, trainSeqs);
-    const res = optimize(trainSeqs, { initWeights: startWeights, iterations: iterations });
+    yield;
+    const res = yield* optimizeSteps(trainSeqs, { initWeights: startWeights, iterations: iterations });
 
     // 门控口径：留出集含 again 时以留出集 NLL 为准（独立验证），否则回退训练集
     const holdoutSamples = countSamples(holdoutSeqs);
@@ -240,6 +247,7 @@
     let gateDefault, gateLoss, gateBasis;
     if (holdoutSamples > 0 && holdoutAgain >= HOLDOUT_MIN_AGAIN) {
       gateDefault = loss(baselineWeights, holdoutSeqs);
+      yield;
       gateLoss = loss(res.weights, holdoutSeqs);
       gateBasis = 'holdout';
     } else {
@@ -268,11 +276,19 @@
     };
   }
 
+  /** 同步跑完分片生成器：与分片执行结果按构造相同（同一份代码、同一算术顺序） */
+  function computeTrain(revlog, opts) {
+    const g = computeTrainSteps(revlog, opts);
+    let step = g.next();
+    while (!step.done) step = g.next();
+    return step.value;
+  }
+
   QB.FSRSTrainCore = {
     MIN_SAMPLES, MIN_IMPROVE, MIN_AGAIN, TRAIN_SUBSAMPLE, HOLDOUT_RATIO, ITERATIONS, WARM_ITERATIONS,
     EPS_P, LR, EPS_LOSS,
     WORKER_TIMEOUT_MS, BOUNDS,
-    buildSequences, countSamples, sampleSequences, loss, gradient, clampWeights, optimize,
-    againInSeqs, diagnose, computeTrain, sameWeights
+    buildSequences, countSamples, sampleSequences, loss, clampWeights,
+    againInSeqs, diagnose, computeTrain, computeTrainSteps, sameWeights
   };
 })(typeof window !== 'undefined' ? window : globalThis);

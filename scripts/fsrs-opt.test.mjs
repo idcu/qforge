@@ -197,6 +197,11 @@ section('合成日志：留出集门控下优化仍被采纳');
     await O.resetWeights();
     const r2 = await O.train(revlog);
     ok(r2.ok && Math.abs(r2.loss - r.loss) < 1e-9, '相同日志训练结果确定');
+    // L-12：主线程分片与同步实现共用同一生成器，结果与权重必须逐项相同（少迭代夹具，避免拖慢套件）
+    const syncShort = QB.FSRSTrainCore.computeTrain(revlog, { iterations: 2 });
+    const slicedShort = await QB.FSRSTrain.runSliced(revlog, { iterations: 2 }, 4);
+    eq(JSON.stringify(slicedShort), JSON.stringify(syncShort), '分片训练与同步训练结果逐字段一致');
+    ok(slicedShort.ok && slicedShort.weights.every((v, i) => v === syncShort.weights[i]), '分片与同步权重逐项差 0');
     await O.resetWeights();
     ok(!(await O.getWeightsMeta()), '恢复默认后清除个性化权重');
   }

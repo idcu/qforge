@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-11-30T10:47:03.669Z",
+  "generatedAt": "2026-11-30T13:36:51.443Z",
   "runItems": 43,
   "suiteFiles": 42,
-  "totalAssertions": 7015,
+  "totalAssertions": 7017,
   "gateCount": 64,
   "counts": {
     "smoke-test.mjs": 784,
@@ -20,7 +20,7 @@
     "editor-dom.test.mjs": 63,
     "editor.test.mjs": 82,
     "exporter.test.mjs": 214,
-    "fsrs-opt.test.mjs": 130,
+    "fsrs-opt.test.mjs": 132,
     "fsrs.test.mjs": 136,
     "idb.test.mjs": 575,
     "import-commit.test.mjs": 87,
@@ -52,8 +52,8 @@
   "firstScreen": {
     "scripts": 87,
     "files": 95,
-    "rawKB": "918.2",
-    "gzipKB": "345.1",
+    "rawKB": "920.2",
+    "gzipKB": "345.9",
     "measure": {
       "newline": "lf",
       "gzipLevel": 9,

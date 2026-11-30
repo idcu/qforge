@@ -1,4 +1,4 @@
-# 测试矩阵（TESTING）
+﻿# 测试矩阵（TESTING）
 
 > **这份文件是什么**：`DEVELOPMENT.md` 原 §2，现为测试的唯一操作手册——跑什么、断言多少、红了怎么定位。
 > **为什么单独成文**：它是每次改动都要过一遍的表，与环境/CI 不是同一节奏；留在 DEVELOPMENT.md 会让那份文档超 60KB。
@@ -33,9 +33,9 @@
 
 ## 3. 套件矩阵（摘要）
 
-合计 **43 个运行项（冒烟 + 42 套件）、7015 项断言**；逐套件的断言数与覆盖范围见 **[TESTING-SUITES.md](TESTING-SUITES.md)**。
+合计 **43 个运行项（冒烟 + 42 套件）、7017 项断言**；逐套件的断言数与覆盖范围见 **[TESTING-SUITES.md](TESTING-SUITES.md)**。
 
-判定口径：每个套件独立 spawn、单独打印「通过: N」；7015 是这 43 项之和，与 `scripts/docs-baseline.json` 一致。新增/删除断言后必须 `--write` 刷新基线并同 commit 提交。
+判定口径：每个套件独立 spawn、单独打印「通过: N」；7017 是这 43 项之和，与 `scripts/docs-baseline.json` 一致。新增/删除断言后必须 `--write` 刷新基线并同 commit 提交。
 
 ## 4. 红了怎么定位
 

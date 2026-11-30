@@ -1,4 +1,4 @@
-# 淬题（qforge）
+﻿# 淬题（qforge）
 
 **淬题（qforge）** 是一个**零构建、离线优先、数据默认不出本机**的题库 / 刷题 / 间隔复习 PWA。题库、作答记录、复习调度全部存在浏览器本地（LocalStorage 或 IndexedDB），可选连接 REST 后端或 WebDAV 做同步；没有账号体系、没有服务端渲染、没有运行时 npm 依赖。
 
@@ -15,9 +15,9 @@
 - **分层**：`sample → config → data → utils → vendor → modules → importers → entry`，依赖只允许从高 tier 指向低 tier；数据层不许点名领域模块，领域模块不许直接碰 DOM/渲染器。
 - **数据**：7 组 Repository 契约（banks / questions / progress / reviews / revlog / weights / backup），默认 `QB.LocalAdapter`；`DATA_BACKEND='api'` 时切 `QB.ApiAdapter`。
 - **复习**：FSRS-6，21 维权重，学习步 / 每日限额 / 保留率可按题库覆盖。
-- **质量读数**：43 个运行项（冒烟 + 42 套件）、7,015 项断言、64 项阈值性能门禁、CI 六格矩阵（Node 20 / 24 / 26 × UTC / Asia-Shanghai）。断言与门禁数取自 `scripts/docs-baseline.json`（2026-11-30 W3 收口时 `docs-check --write` 刷新，同轮已实跑全量）。
+- **质量读数**：43 个运行项（冒烟 + 42 套件）、7,017 项断言、64 项阈值性能门禁、CI 六格矩阵（Node 20 / 24 / 26 × UTC / Asia-Shanghai）。断言与门禁数取自 `scripts/docs-baseline.json`（2026-11-30 W3 收口时 `docs-check --write` 刷新，同轮已实跑全量）。
 - **版本读数**：应用 1.0.3；SW 缓存 `qforge-v97`；本地 schema `v7`；contentHash 去重键 `3:`；HEAD `6669c86`（2026-11-24，542 个提交）。
-- **首屏体积**：共 95 个文件（87 个 index 内联 js），**345.1 KB gzip / 918.2 KB raw**（2026-11-30 W3 收口本机实测：Node 26.13、zlib 1.3.2.1；较 W2 收口的 340.2 KB / 906.8 KB 增 +4.9 KB gzip / +11.4 KB raw，逐卡来源见 [BENCH.md §3.2-2](docs/BENCH.md)）。`docs-baseline.json` 已于同轮刷新为同值，口径说明见 [CURRENT-STATE §1](docs/CURRENT-STATE.md)。
+- **首屏体积**：共 95 个文件（87 个 index 内联 js），**345.9 KB gzip / 920.2 KB raw**（2026-11-30 W3 收口本机实测：Node 26.13、zlib 1.3.2.1；较 W2 收口的 340.2 KB / 906.8 KB 增 +4.9 KB gzip / +11.4 KB raw，逐卡来源见 [BENCH.md §3.2-2](docs/BENCH.md)）。`docs-baseline.json` 已于同轮刷新为同值，口径说明见 [CURRENT-STATE §1](docs/CURRENT-STATE.md)。
 - **已知质量事实**：全量审计评分 7.6/10，70 条分级风险（9 高 / 19 中 / 36 低 / 6 信息）；`docs-check --static` 在本轮文档重写前为 exit=1；测试替身 `scripts/lib/idb-memory.mjs` 缺 `IDBKeyRange`，生产区间读路径没有断言覆盖。不要把这些当成"已修"。
 
 一句话心智模型：**`app.js` 编排状态与渲染，Repository 负责持久化，领域模块只经契约与端口访问外部，UI 只读 State 并输出字符串 HTML。**

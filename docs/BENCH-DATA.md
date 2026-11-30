@@ -259,3 +259,24 @@
 - **对照结论**：gzip 345.1 = 345.1、raw 918.2 = 918.2，文件 / 脚本数 95 / 87 也一致 → **两版差异 0.0 KB（在 0.1 KB 显示精度内）**。zlib 构建号不同（`285e94b` 对 `456ae73`），但输出字节未变。**基线不需要改动，本轮没有执行 `--write`。**
 - **同 run 的其它事实（如实记录）**：两个目标 job 均 `success`；run 整体 `failure`，原因是 `logic-tests (20, UTC)` 与 `(20, Asia/Shanghai)` 的「全量逻辑层测试」失败（存量：`6669c86` 的 run `45365896273` 同一处）。该失败已在同日定性并修复——根因是 `scripts/fsrs-opt.test.mjs:645` 在 Node 20 没有 `globalThis.navigator` 时把 `undefined` 当属性描述符传给 `defineProperty`，修复提交 `ee3e79c` 只改恢复分支；随后 run `46420543272` 全部 job `success`，Node 20 两格转绿，FSRS 套件在 CI 里 130/130 通过。
 - **本机对照**：本地 Node 26.13.0 读数同为 345.1 / 918.2（见 `docs/CURRENT-STATE.md` §1），与 CI 的 26.13.1 一致。
+
+### D-20. `file://` 主线程分片训练（L-12，2026-11-30 实施）
+
+- **改动**：`fsrs-train-core.js` 的 `computeTrain` 拆成生成器 `computeTrainSteps`（梯度每维、每轮迭代、每个 loss 阶段都是让出点），
+  同步 `computeTrain` 改为跑完同一个生成器（算术顺序不变）；`fsrs-train-client.js` 的回退路径从「整段同步」改为 `runSliced`：
+  累计到 8 ms 就让出一轮事件循环（优先 `MessageChannel`，避免 `setTimeout` 的 4 ms 钳制），并显式关闭端口。
+- **实测（Edge 142 / `file://` / Windows，20 000 条 revlog → 15 000 训练样本，单次训练 150 轮）**：
+
+| 执行方式 | 训练耗时 | 期间采样帧数 | 帧间隔 P50 | 帧间隔 P95 | 最大帧间隔 |
+|---|---|---|---|---|---|
+| 同步（旧行为） | 5 457 ms | 1 | —（整段只有 1 帧） | — | — |
+| 分片（新行为） | 5 481 ms | 330 | 16.7 ms | **16.8 ms** | 16.8 ms |
+
+- **结论**：总耗时 **+0.4%**（24 ms），帧间隔 P95 **16.8 ms**，满足验收线 ≤20 ms；同步对照组 5.5 s 内只产出 1 帧，
+  即旧行为是"整段冻住"，不是"稍慢"。
+- **等价性**：分片与同步共用同一生成器；`scripts/fsrs-opt.test.mjs` 新增 2 条断言（结果逐字段一致、权重逐项差 0），
+  该套件 132/132 通过，既有断言一条未改。
+- **首屏代价**：gzip 345.1 → 345.9 KB、raw 918.2 → 920.2 KB（先删掉本卡产生死代码 `gradient`/`optimize` 同步包装，
+  raw 回收 0.4 KB 仍净增）；按 `BENCH.md` §3.2-3 的流程，用 `--allow-first-screen-raise` 显式刷新基线，
+  增量来源仅本卡（分片执行器 + 生成器改造）。
+- **未测**：Firefox / Safari 的 `file://` 帧间隔；移动端低性能设备；`WARM_ITERATIONS` 热启动路径未单独测（走同一生成器与分片器）。

@@ -3,7 +3,8 @@
  *
  * http(s) 环境且 Worker 可用 → 后台 Worker 训练（不阻塞 UI，实测约 4s / 3200 样本）；
  * file://（Worker 被浏览器禁止）、无 Worker 支持、Worker 构造/消息失败/超时
- *   → 自动回退主线程 computeTrain（旧行为，setTimeout 让出一帧由调用方处理）。
+ *   → 主线程分片训练（runSliced）：每片约 8ms 让出一轮事件循环，结果与同步实现按构造相同，
+ *     不再整段冻住 UI（L-12）。
  *
  * 纯判定与执行路径均可注入（opts.env / createWorker / compute），Node 测试
  * 无需真实 Worker 即可覆盖消息协议、回退与超时。
@@ -28,6 +29,38 @@
 
   function defaultCreateWorker(url) {
     return new Worker(url);
+  }
+
+  /** 片间让出：优先 MessageChannel（不受 setTimeout 4ms 钳制），退回 setTimeout(0) */
+  function makeYielder() {
+    if (typeof MessageChannel !== 'undefined') {
+      const ch = new MessageChannel();
+      const queue = [];
+      ch.port1.onmessage = function () { const f = queue.shift(); if (f) f(); };
+      const wait = function () { return new Promise(function (res) { queue.push(res); ch.port2.postMessage(0); }); };
+      // 必须关闭端口：MessagePort 会一直持有事件循环（Node 下表现为进程跑完不退出）
+      wait.close = function () { try { ch.port1.close(); ch.port2.close(); } catch (e) { /* 端口可能已关闭 */ } };
+      return wait;
+    }
+    return function () { return new Promise(function (res) { setTimeout(res, 0); }); };
+  }
+
+  /** 主线程分片训练：累计耗时到 budgetMs 就让出一轮事件循环；与同步 computeTrain 同一份代码 */
+  async function runSliced(revlog, computeOpts, budgetMs) {
+    const gen = Core.computeTrainSteps(revlog, computeOpts);
+    const yieldNow = makeYielder();
+    const budget = budgetMs || 8;
+    let started = Date.now();
+    try {
+      let step = gen.next();
+      while (!step.done) {
+        if (Date.now() - started >= budget) { await yieldNow(); started = Date.now(); }
+        step = gen.next();
+      }
+      return step.value;
+    } finally {
+      if (yieldNow.close) yieldNow.close();
+    }
   }
 
   /** 归一训练参数：基线（initWeights）恒为官方默认，起点（startWeights）供增量热启动 */
@@ -87,7 +120,8 @@
     opts = opts || {};
     const env = opts.env || defaultEnv();
     const t = trainOptsOf(opts);
-    const compute = opts.compute || Core.computeTrain;
+    // 回退实现默认是主线程分片；测试注入 compute 时用它替换回退路径（语义与旧版一致）
+    const compute = opts.compute || function (log, o) { return runSliced(log, o, opts.budgetMs); };
     const computeOpts = {
       initWeights: t.initWeights, startWeights: t.startWeights || undefined,
       iterations: t.iterations, subsample: t.subsample
@@ -97,11 +131,11 @@
       const createWorker = opts.createWorker || defaultCreateWorker;
       return await runInWorker(revlog, createWorker, t);
     } catch (e) {
-      // 任何 Worker 侧失败都回退主线程，保证功能可用（UI 行为与旧版一致）
+      // 任何 Worker 侧失败都回退主线程分片训练，保证功能可用且 UI 不冻
       if (typeof console !== 'undefined' && console.warn) console.warn('FSRS Worker 训练回退主线程：' + (e && e.message));
       return compute(revlog, computeOpts);
     }
   }
 
-  QB.FSRSTrain = { WORKER_URL, supported, run, runInWorker };
+  QB.FSRSTrain = { WORKER_URL, supported, run, runInWorker, runSliced };
 })(window);
