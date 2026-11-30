@@ -1129,6 +1129,95 @@ section('P1-05 非 JSON 响应：可读错误（状态码 + 内容类型），�
   QB.ApiAdapter.useFetch(globalThis.fetch);
 }
 
+section('L-25：批量请求有界并发（不丢不重）');
+{
+  const ctx = await createHarness(path.resolve(__dirname, '..'));
+  const { QB } = ctx;
+  QB.CONFIG.DATA_BACKEND = 'api';
+  QB.CONFIG.API_BASE_URL = '';
+  const json = (obj, status) => new Response(JSON.stringify(obj), {
+    status: status || 200, headers: { 'Content-Type': 'application/json' }
+  });
+  const ids = Array.from({ length: 10 }, (_, i) => 'a' + i);
+  let inFlight = 0;
+  let peak = 0;
+  const deleted = [];
+  const posts = [];
+  QB.ApiAdapter.useFetch(async (url, opts) => {
+    const u = String(url);
+    const method = (opts && opts.method) || 'GET';
+    inFlight++;
+    if (inFlight > peak) peak = inFlight;
+    await new Promise((r) => setTimeout(r, 12));
+    inFlight--;
+    if (method === 'GET' && /\/api\/assets$/.test(u)) return json({ items: ids });
+    if (method === 'DELETE' && u.indexOf('/api/assets/') === 0) {
+      deleted.push(decodeURIComponent(u.slice(u.lastIndexOf('/') + 1)));
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'GET' && /\/api\/banks\/[^/]+\/wrong$/.test(u)) {
+      return json({ items: posts.map((k, i) => ({ question_key: k, added_at: i })) });
+    }
+    if (method === 'POST' && /\/api\/banks\/[^/]+\/wrong$/.test(u)) {
+      posts.push(JSON.parse(opts.body).question_key);
+      return json({ items: [] });
+    }
+    return json({});
+  });
+
+  const driver = QB.ApiAdapter.assetDriver();
+  await driver.clear();
+  eq(peak, 4, '默认并发=4（10 个资产删除请求的峰值在飞数）');
+  eq(deleted.slice().sort().join(','), ids.slice().sort().join(','), '10 个资产全部删除且每个恰好一次（不丢不重）');
+
+  QB.CONFIG.NETWORK.API_CONCURRENCY = 1;
+  peak = 0; deleted.length = 0;
+  await driver.clear();
+  eq(peak, 1, '并发=1 时退回串行顺序（峰值在飞 1）');
+
+  QB.CONFIG.NETWORK.API_CONCURRENCY = 99;
+  peak = 0;
+  await driver.clear();
+  eq(peak, 8, '并发越界（99）夹到上限 8');
+
+  QB.CONFIG.NETWORK.API_CONCURRENCY = 4;
+  peak = 0;
+  const qs = Array.from({ length: 6 }, (_, i) => ({ type: 'judge', question: '并发题' + i }));
+  const list = await QB.ApiAdapter.progress.wrongAddMany('b1', qs);
+  eq(posts.length, 6, 'wrongAddMany 发起 6 次 add（不丢）');
+  eq(new Set(posts).size, 6, '6 次 add 的 question_key 互不重复');
+  ok(peak >= 2 && peak <= 4, '写入并发受 API_CONCURRENCY 约束（峰值 ' + peak + ' ∈ [2,4]）');
+  eq(list.length, 6, '返回值来自完成后回读的真实列表（而非最后一个并发响应）');
+}
+
+section('L-27：作答历史只发已知字段（客户端白名单）');
+{
+  const ctx = await createHarness(path.resolve(__dirname, '..'));
+  const { QB } = ctx;
+  QB.CONFIG.DATA_BACKEND = 'api';
+  QB.CONFIG.API_BASE_URL = '';
+  let sent = null;
+  QB.ApiAdapter.useFetch(async (url, opts) => {
+    sent = JSON.parse((opts && opts.body) || '{}');
+    return new Response(JSON.stringify({ id: 'h1', bank_id: sent.bank_id, created_at: 1 }), {
+      status: 200, headers: { 'Content-Type': 'application/json' }
+    });
+  });
+  await QB.ApiAdapter.progress.historyAdd({
+    id: 'h1', bankId: 'b1', bankName: '库', mode: 'exam', total: 2, correct: 1, wrong: 1,
+    score: 50, accuracy: 0.5, byType: {}, durationMs: 1200, createdAt: 1, sessionId: 's1',
+    evil: 'x', __proto__hack: 1
+  });
+  eq(Object.prototype.hasOwnProperty.call(sent, 'evil'), false, '未知字段 evil 不再上送');
+  eq(Object.prototype.hasOwnProperty.call(sent, '__proto__hack'), false, '__proto__hack 同样被丢弃');
+  eq(sent.bank_id, 'b1', '已知字段按契约映射（bankId → bank_id）');
+  eq(sent.duration_ms, 1200, 'durationMs → duration_ms 保持原有 wire 名');
+  eq(sent.sessionId, 's1', 'sessionId 维持既有 wire 键（不改请求形状）');
+  await QB.ApiAdapter.progress.historyUpdate('h1', { score: 60, evil: 'y' });
+  eq(Object.prototype.hasOwnProperty.call(sent, 'evil'), false, 'PATCH 同样丢弃未知字段');
+  eq(Object.keys(sent).join(','), 'score', 'PATCH 只发已知字段（不夹带 id/createdAt）');
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

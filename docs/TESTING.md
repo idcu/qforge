@@ -33,9 +33,9 @@
 
 ## 3. 套件矩阵（摘要）
 
-合计 **43 个运行项（冒烟 + 42 套件）、7022 项断言**；逐套件的断言数与覆盖范围见 **[TESTING-SUITES.md](TESTING-SUITES.md)**。
+合计 **43 个运行项（冒烟 + 42 套件）、7037 项断言**；逐套件的断言数与覆盖范围见 **[TESTING-SUITES.md](TESTING-SUITES.md)**。
 
-判定口径：每个套件独立 spawn、单独打印「通过: N」；7022 是这 43 项之和，与 `scripts/docs-baseline.json` 一致。新增/删除断言后必须 `--write` 刷新基线并同 commit 提交。
+判定口径：每个套件独立 spawn、单独打印「通过: N」；7037 是这 43 项之和，与 `scripts/docs-baseline.json` 一致。新增/删除断言后必须 `--write` 刷新基线并同 commit 提交。
 
 ## 4. 红了怎么定位
 

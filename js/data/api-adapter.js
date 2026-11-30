@@ -58,6 +58,31 @@
     return Number(n) > 0 ? Number(n) : 15000;
   }
 
+  /* L-25：批量请求的有界并发。只并行既有请求，不改端点/请求体/幂等语义；
+   * 默认 4（`QB.CONFIG.NETWORK.API_CONCURRENCY`，夹取 1–8），设为 1 即退回原串行顺序。 */
+  function apiConcurrency() {
+    const raw = QB.CONFIG && QB.CONFIG.NETWORK && QB.CONFIG.NETWORK.API_CONCURRENCY;
+    const n = Number(raw);
+    if (!isFinite(n) || n < 1) return 4;
+    return Math.min(8, Math.floor(n));
+  }
+  async function mapLimit(items, limit, fn) {
+    const list = items || [];
+    const out = new Array(list.length);
+    let next = 0;
+    async function worker() {
+      while (next < list.length) {
+        const i = next++;
+        out[i] = await fn(list[i], i);
+      }
+    }
+    const width = Math.min(Math.max(1, limit | 0), list.length);
+    const pool = [];
+    for (let i = 0; i < width; i++) pool.push(worker());
+    await Promise.all(pool);
+    return out;
+  }
+
   /**
    * ETag 协商缓存（R-09）：GET 列表带 If-None-Match，304 时复用上次解析结果（0 解析/0 传输）。
    * 键 = 完整 path（含查询串），不同筛选各自独立；写操作后由服务端内容变化自然失效，
@@ -192,11 +217,20 @@
   const fromWireWrong = (w) => QB.Wire.wrong.from(w);
   const fromWireFavorite = (f) => QB.Wire.favorite.from(f);
   const fromWireAttempt = (w) => QB.Wire.attempt.from(w);
+  /* L-27：只发契约内的已知字段；未知字段在客户端丢弃。
+   * 服务端仍必须忽略未知字段——那是为了兼容未升级的旧客户端，不是本函数的替代。 */
+  const ATTEMPT_WIRE_FIELDS = {
+    id: 'id', bankId: 'bank_id', bankName: 'bank_name', mode: 'mode', total: 'total',
+    correct: 'correct', wrong: 'wrong', partial: 'partial', score: 'score', accuracy: 'accuracy',
+    byType: 'by_type', pending: 'pending', unanswered: 'unanswered', durationMs: 'duration_ms',
+    focusLeaves: 'focus_leaves', createdAt: 'created_at', sessionId: 'sessionId'
+  };
   function toWireAttempt(r) {
     const out = {};
     if (!r) return out;
-    const map = { bankId: 'bank_id', bankName: 'bank_name', byType: 'by_type', durationMs: 'duration_ms', focusLeaves: 'focus_leaves' };
-    Object.keys(r).forEach((k) => { out[map[k] || k] = r[k]; });
+    Object.keys(ATTEMPT_WIRE_FIELDS).forEach((k) => {
+      if (r[k] !== undefined) out[ATTEMPT_WIRE_FIELDS[k]] = r[k];
+    });
     return out;
   }
 
@@ -341,13 +375,13 @@
       return r;
     },
     async removeMany(ids) {
-      // 契约以 ids 为准（可跨库）：逐库调用批量删除端点，与 local-adapter 的跨库扫描同语义
+      // 契约以 ids 为准（可跨库）：逐库调用批量删除端点，与 local-adapter 的跨库扫描同语义；
+      // L-25 起按 API_CONCURRENCY 有界并发（'delete' 幂等，响应顺序不影响合计）。
       let removed = 0;
       const list = await banks.list();
-      for (const b of list) {
-        const res = await req('POST', ROUTES.bankQuestionsBatch(enc(b.id)), { op: 'delete', ids: ids });
-        removed += res.removed || 0;
-      }
+      const results = await mapLimit(list, apiConcurrency(), (b) =>
+        req('POST', ROUTES.bankQuestionsBatch(enc(b.id)), { op: 'delete', ids: ids }));
+      results.forEach((res) => { removed += (res && res.removed) || 0; });
       bumpRev(); countCache.clear();
       return { removed: removed };
     }
@@ -365,13 +399,15 @@
       return (r.items || []).map(fromWireWrong);
     },
     /**
-     * 批量加入（R-02）：服务端暂无批量端点，按既有 wrongAdd 串行调用（语义一致）。
-     * TODO(api-batch)：后端提供批量端点后改为单次请求，网络往返由 N 降到 1。
+     * 批量加入（R-02）：服务端暂无批量端点，按既有 wrongAdd 语义逐条调用。
+     * L-25 起按 API_CONCURRENCY 有界并发（单条 add 幂等）；完成后回读一次真实列表，
+     * 避免并发完成顺序导致返回值缺项。
      */
     async wrongAddMany(bankId, questions) {
-      let list = [];
-      for (const q of (questions || [])) list = await progress.wrongAdd(bankId, q);
-      return list;
+      const qs = questions || [];
+      if (!qs.length) return progress.wrongList(bankId);
+      await mapLimit(qs, apiConcurrency(), (q) => progress.wrongAdd(bankId, q));
+      return progress.wrongList(bankId);
     },
     async wrongRemove(bankId, questionKey) {
       await req('DELETE', ROUTES.banks + '/' + enc(bankId) + '/wrong/' + enc(questionKey));
@@ -603,16 +639,19 @@
       },
       async all() {
         const ids = await driver.ids();
+        const recs = await mapLimit(ids, apiConcurrency(), (id) => driver.get(id));
         const out = [];
-        for (const id of ids) {
-          const rec = await driver.get(id);
-          if (rec) out.push({ id: id, bytes: rec.bytes, mime: rec.mime });
-        }
+        recs.forEach((rec, i) => {
+          if (rec) out.push({ id: ids[i], bytes: rec.bytes, mime: rec.mime });
+        });
         return out;
       },
       async ids() { const r = await req('GET', ROUTES.assets); return (r && r.items) || []; },
       async remove(id) { await reqMaybe('DELETE', ROUTES.asset(id)); },
-      async clear() { for (const id of await driver.ids()) await driver.remove(id); }
+      async clear() {
+        const ids = await driver.ids();
+        await mapLimit(ids, apiConcurrency(), (id) => driver.remove(id));
+      }
     };
     return driver;
   }

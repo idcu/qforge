@@ -88,7 +88,7 @@
 
 ## 6. 低（36 条，按域归并）
 
-- **数据/同步（D）**：L-25 API 批量操作 N 次串行 + ETag 缓存无上限；L-26 历史为全局整值读改写，多标签互相覆盖（**2026-11-30 已修**：写前 `getFresh` 重读 + 写后回读校验 + 3 次合并重放，回归断言在 `scripts/storage.test.mjs`；见 [CURRENT-STATE](CURRENT-STATE.md) §2）；L-27 `attempt.to` 无字段白名单，未知字段透传上送。
+- **数据/同步（D）**：L-25 API 批量请求数多 + ETag 缓存无上限（**2026-11-30 客户端有界并发收敛**：`NETWORK.API_CONCURRENCY` 默认 4、夹取 1–8，只并行既有请求，请求总数不变，仍为已知限制）；L-26 历史为全局整值读改写，多标签互相覆盖（**2026-11-30 已修**：写前 `getFresh` 重读 + 写后回读校验 + 3 次合并重放，回归断言在 `scripts/storage.test.mjs`；见 [CURRENT-STATE](CURRENT-STATE.md) §2）；L-27 `attempt.to` 无字段白名单（**2026-11-30 已修**：`toWireAttempt` 收敛为 17 个已知字段，未知字段客户端丢弃，`api-backend` 新增 7 条断言；服务端仍要求忽略未知字段以兼容旧客户端）。
 - **UI/编辑器（R）**：L-01 每次渲染后光标强制置末；L-02 先转义后截断可能切坏实体；L-03 多根 region 静默丢弃、逐区域写入非原子；L-04 题库卡片无 role/tabindex；L-05 `injected` 非原子；L-06 8MB 上限在读完整包后才判断；L-07 删任一选项都清空已选答案；L-08 `.tag-chip` 重复定义；L-20 `window.open` 未加 noopener；L-21 粘贴解析错误被 Markdown 回退掩盖；L-23 `pagehide` 调 `ProgressSaver.flush()` 未 catch。
 - **答题/复习（Q）**：L-09 数字键对不定项静默无效；L-10 设置弹窗 label 未绑定控件；L-11 `warmStarted` 用引用比较；L-12 `file://` 下训练同步阻塞主线程（**2026-11-30 已修**：主线程分片 `runSliced` 落地于 `211bb94`，实测 P95 帧间隔 16.8 ms、与同步逐权重差 0，`fsrs-opt` 130→132；原型中的 Blob Worker 路线**未实施**；Firefox/Safari 与移动端帧间隔未验证）；L-13 `srs.js` 自然日边界第二套实现；L-14 后台标签页节流导致自动交卷延迟。
 - **导入器（I）**：L-15 非题目工作表会让整包导入失败；L-16 CSV 引号/分隔符统计缺陷；L-17 难度识别正则含数字、 "易"兜底过宽；L-18 材料题小问 >10 只警告不拒绝。

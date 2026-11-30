@@ -34,9 +34,11 @@ QB.LocalAdapter | QB.ApiAdapter   实现（DATA_BACKEND='local' 默认 / 'api'�
 - **`QB.DB` 是唯一允许被领域模块使用的数据入口**；`QB.Storage` 只给启动/迁移/适配器/渲染缓存用。
 - 后端切换由 `js/config.js` 的覆盖开关决定（仅 dev origin 生效），UI 无感知。
 - 双后端语义必须对等：任何在 `local-adapter` 里做的合并/去重/幂等，`api-adapter` 也要有等价测试（见 [API-CONTRACT.md](API-CONTRACT.md)）。
-- **api 模式定位（2026-11-30 决策）**：仅支持自托管小库（**≤10k 题**，约 ≤50 分片）；大库会退化为数百次串行请求且 ETag 缓存无上限（L-25），
-  不承诺多设备同步性能。**当前未施加运行时限制——这是已知限制说明，不是拦截**（不校验题库规模、不拒绝写入）。
-  客户端出站字段不设白名单（L-27），契约要求服务端忽略未知字段；相关口径见 [决策备忘](DECISION-BACKEND-TIER1.md)。
+- **api 模式定位（2026-11-30 决策）**：仅支持自托管小库（**≤10k 题**，约 ≤50 分片）；大库约 250 次请求、ETag 缓存无上限（L-25），
+  不承诺多设备同步性能。客户端已做有界并发收敛（`NETWORK.API_CONCURRENCY` 默认 4、夹取 1–8），仅并行既有请求，
+  不改端点/请求体/幂等语义，因此请求总数不变。**当前未施加运行时限制——这是已知限制说明，不是拦截**（不校验题库规模、不拒绝写入）。
+  客户端出站只发契约内已知字段（L-27 已修：`toWireAttempt` 白名单），**服务端仍必须忽略未知字段**以兼容未升级的旧客户端；
+  相关口径见 [决策备忘](DECISION-BACKEND-TIER1.md)。
 
 ## 2. 键布局总表（`QB.KEYS`）
 
@@ -167,7 +169,7 @@ QB.LocalAdapter | QB.ApiAdapter   实现（DATA_BACKEND='local' 默认 / 'api'�
 
 ## 8. Service Worker 与缓存
 
-- `sw.js` 顶部 `CACHE='qforge-v102'`，`CACHE_PREFIX='qforge-'`；**任何 `js/**` / `index.html` 改动都要 CACHE +1**。
+- `sw.js` 顶部 `CACHE='qforge-v103'`，`CACHE_PREFIX='qforge-'`；**任何 `js/**` / `index.html` 改动都要 CACHE +1**。
 - install：先预缓存 `CORE`（shell、图标、worker 链、28 个按需文件），再读取已缓存的 `index.html`，把其 `<script src>` 与样式表引用（归一为 `./path`）中尚未覆盖的部分追加预缓存。首屏清单不写死——它就是 `index.html` 的引用顺序，抄一份必然漂移。
 - install 的两次 `addAll` 任一失败都让 install reject（不带残缺缓存激活；旧 SW 继续服务，浏览器下次重试）。`sw-runtime.test` 的 install 段会核对「装完断网后首屏全部可命中」。
 - activate：只删除 `qforge-` 命名空间的旧缓存，然后 `clients.claim()`；不得删除同源其他应用的 CacheStorage。
