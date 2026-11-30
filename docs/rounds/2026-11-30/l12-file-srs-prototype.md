@@ -1,6 +1,8 @@
-# L-12 原型方案：`file://` 下 SRS 训练不再冻住主线程
+﻿# L-12 原型方案：`file://` 下 SRS 训练不再冻住主线程
 
-> **状态：原型方案 + 收益测算，未动主干。** 本文不改任何源码、不改门禁；实施需另行审过再开工。
+> **状态：已于 2026-11-30 按方案 B 实施（提交 `211bb94`），本文保留为原型方案与决策依据。**
+> 实施口径与读数见 [BENCH-DATA D-20](../../BENCH-DATA.md)；`file://` 回退路径现为 `runSliced`（8 ms 让出），
+> 方案 A（Blob Worker）未实施。跨浏览器与移动端帧间隔仍未验证。
 > 关联：审计 L-12、`js/modules/fsrs-train-client.js`、`js/modules/fsrs-train-core.js`、`js/workers/fsrs-worker.js`。
 
 ## 1. 现状与根因
