@@ -9,7 +9,7 @@
 
 | 读数 | 当前值 | 事实源 |
 | --- | --- | --- |
-| SW 缓存版本 | qforge-v95 | `sw.js` 的 `CACHE`（缓存删除只作用于同 `CACHE_PREFIX` 命名空间；改 `js/**` 或 `css/**` 后必须递增，并同步 `scripts/sw-baseline.json`） |
+| SW 缓存版本 | qforge-v100 | `sw.js` 的 `CACHE`（缓存删除只作用于同 `CACHE_PREFIX` 命名空间；改 `js/**` 或 `css/**` 后必须递增，并同步 `scripts/sw-baseline.json`） |
 | 数据 schemaVersion | 7 | `js/modules/migrate-core.js` 的 `SCHEMA_VERSION` |
 | 去重键版本 | 3 | `js/utils/question-id.js` 的 `HASH_VERSION` |
 
@@ -31,7 +31,7 @@
 
 本节与 `docs/release-ledger.json` 的 `versionPolicy` 同源，改一处必须同步另一处，不许两边各说一套。
 
-- **计划与实际的偏差**：原计划分三档发布——阶段 1 → v1.0.2、阶段 2A → v1.1.0、阶段 3 → v1.2.0。实际三个阶段（含 2B/2C、性能与 UI 拆分）在同一轮内连续完成并通过总闸，**只发布了一次 v1.0.2**，CACHE 随每批递增到当前 `qforge-v94`。
+- **计划与实际的偏差**：原计划分三档发布——阶段 1 → v1.0.2、阶段 2A → v1.1.0、阶段 3 → v1.2.0。实际三个阶段（含 2B/2C、性能与 UI 拆分）在同一轮内连续完成并通过总闸，**只发布了一次 v1.0.2**，CACHE 随每批递增到当前 `qforge-v100`。
 - **后两档作废**：v1.1.0 / v1.2.0 不再作为待办或对外承诺；它们的交付内容（2A 契约对等、阶段 3 治理）已包含在 v1.0.2 的变更集中，不等于没做。
 - **下一版起点**：**1.0.4**。台账 `lastReleased.version` 为 `1.0.3`，下一版必须严格大于它。
 
@@ -130,14 +130,14 @@ WEBDAV_USER=u WEBDAV_PASS=p PORT=8899 node scripts/serve-webdav.mjs
 | --- | --- |
 | `logic-tests` | 矩阵 **Node 20 / 24 / 26 × 时区 UTC / Asia-Shanghai**（共 6 格），`fail-fast: false`；单步 `node scripts/test-all.mjs`；性能门禁只跑 Node 24、26 / Asia-Shanghai 两条腿 |
 | `docs-check` | 静态门禁大礼包：`docs-check --static`、`check-async-hygiene`、`check-ci-coverage`、`docs-links`、`check-modules`、`check-layers`、`check-deps`、`check-csp`、`check-deletions`、`check-changelog` |
-| `a11y` | `node scripts/a11y.test.mjs`（**103** 项断言），独立红绿信号 |
+| `a11y` | `node scripts/a11y.test.mjs`（**136** 项断言），独立红绿信号 |
 | `e2e` | `node scripts/e2e-ci.mjs`，无头 Chromium 六场景，8 分钟硬上限，红绿都上传 `.analysis/e2e-ci/` |
 | `vendor-check` | `check-ngm.mjs` + `--selftest` |
 | `ngm-preflight` | 说明可选 `ngm verify` 的变量是否配置（不失败） |
 | `ngm-verify` | 仅当 `NGM_BIN_URL` / `NGM_BIN_SHA256` 配置时：下载、校验 sha256、比对 `.ngm-version`、`verify --deep` |
 | `discipline` | `check-discipline.mjs --strict`（存在缺口即红） |
 
-**逻辑层**：单一步骤与本地 `npm test` **同一条命令、同一套件集合**（38 个运行项：冒烟 + 37 套件，逐套件断言数与基线比对）。此前的逐套件步骤长期只有 24 步，缺失套件在 CI 里不跑而 job 仍绿；这一退化由 `node scripts/check-ci-coverage.mjs` 静态断言拦截（断言存在单步、无逐套件步骤、`scripts/test-order.mjs` 的 ORDER 与磁盘套件双向一致、存在独立 `a11y` job、不得误用 `--mutate`）。
+**逻辑层**：单一步骤与本地 `npm test` **同一条命令、同一套件集合**（43 个运行项：冒烟 + 42 套件，逐套件断言数与基线比对）。此前的逐套件步骤长期只有 24 步，缺失套件在 CI 里不跑而 job 仍绿；这一退化由 `node scripts/check-ci-coverage.mjs` 静态断言拦截（断言存在单步、无逐套件步骤、`scripts/test-order.mjs` 的 ORDER 与磁盘套件双向一致、存在独立 `a11y` job、不得误用 `--mutate`、**每条门禁出现在 `.github/workflows/` 全部工作流里且在 PR/push 触发的工作流上**——把门禁挪到只在 tag/release 触发的工作流会判红）。
 
 **独立轻量 `docs-check` job**（`scripts/docs-check.mjs --static`）：只读 `scripts/docs-baseline.json` 的套件断言数/门禁数，实时读取运行项与首屏文件/gzip 体积后与 README、本文比对，**不 spawn 套件、不跑 bench**，不拖慢重腿。数字有意变化时本地 `node scripts/docs-check.mjs --write` 刷新基线并随代码同 commit 提交；默认 live 模式则实测跑一遍套件与 bench 复算（手动核对用）。**章节标题唯一性**：对 README 与 `docs/**/*.md` 按作用域判重（H1/H2 全文唯一，H3+ 仅在所属 H2 小节内唯一）；`--selftest` 注入重复 `## 3.` 必须红。
 
@@ -145,7 +145,7 @@ WEBDAV_USER=u WEBDAV_PASS=p PORT=8899 node scripts/serve-webdav.mjs
 
 **vendor 自检 job**（`node scripts/check-ngm.mjs`）：断言 `ngm.json` ↔ `ngm.lock` ↔ `ngm.vendor` 双向一致、源码中的 vendor 字面路径都能归到已登记模块、适配层清单（`contracts/adapters.json`）与保留名齐全。**清单文件缺失或非法一律 exit 1**——历史缺陷是整段校验包在 `if (project && lock)` 内，`ngm.json` / `ngm.lock` 缺失时连错误汇总都被跳过，进程静默 exit 0；`--selftest` 用三个临时根逐次缺文件证明这道闸会失败。**它不比对版本号**（边界见 §0.1）。
 
-**独立 `a11y` job**（`node scripts/a11y.test.mjs`，**103** 项断言）：与 `test-all` 内的同一命令并行存在，只提供无障碍的独立红绿信号。静态门禁自身带变异模式 `node scripts/a11y.test.mjs --mutate`（删浅色 `--on-solid` 令牌 + 剥离快照 `aria-checked`，预期失败、exit 1）；**该模式不得进 CI**。
+**独立 `a11y` job**（`node scripts/a11y.test.mjs`，**136** 项断言）：与 `test-all` 内的同一命令并行存在，只提供无障碍的独立红绿信号。静态门禁自身带变异模式 `node scripts/a11y.test.mjs --mutate`（删浅色 `--on-solid` 令牌 + 剥离快照 `aria-checked`，预期失败、exit 1）；**该模式不得进 CI**。
 
 **端到端真机门禁（非 CI）**：`node scripts/e2e-browser.mjs` 需要本机 Edge，进程内启动 8811/8813 静态源与 8812 跨源 API，覆盖 C020 跨源 CSP、C025 SW、C007 InPrivate/IDB 回落、C008 双标签并发评分、IDB 50k。支持 `--only=c020,sw,c007,c008,idb50k`。证据写入 `.screenshots/e2e-browser/`，**不入库**；无法真机执行时如实标记「未测」并 exit 1。CI 版是 `scripts/e2e-ci.mjs`（Chromium 六场景，见 [E2E-CI.md](E2E-CI.md)）。
 

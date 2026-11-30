@@ -1,22 +1,24 @@
 # 淬题（qforge）
 
-**淬题（qforge）** 是一个**零依赖、无构建、离线优先**的题库 / 刷题 / 间隔复习 PWA。题库、作答记录、复习调度全部存在浏览器本地（LocalStorage 或 IndexedDB），可选连接 REST 后端或 WebDAV 做同步；没有账号体系、没有服务端渲染、没有运行时 npm 依赖。
+**淬题（qforge）** 是一个**零构建、离线优先、数据默认不出本机**的题库 / 刷题 / 间隔复习 PWA。题库、作答记录、复习调度全部存在浏览器本地（LocalStorage 或 IndexedDB），可选连接 REST 后端或 WebDAV 做同步；没有账号体系、没有服务端渲染、没有运行时 npm 依赖。
 
 产物就是仓库根目录的静态文件：`index.html` + `css/` + `js/` + `sw.js`。双击 `index.html` 可直接使用（Service Worker 只在 http(s) 下注册）；用静态服务器打开则获得完整离线能力。
 
-> 这不是一份"功能介绍"，而是一份**接管入口**。第一次接触项目请按 [文档地图](docs/README.md) 的 30 分钟路径读；改代码前先看 [影响索引式架构地图](docs/ARCHITECTURE.md)；动存储前必须读 [核心数据契约](docs/ARCHITECTURE-DATA.md)。
+> 这不是一份"功能介绍"，而是一份**接管入口**。第一次接触项目请按 [文档地图](docs/README.md) 的 30 分钟路径读；改代码前先看 [影响索引式架构地图](docs/ARCHITECTURE.md)；动存储前必须读 [核心数据契约](docs/ARCHITECTURE-DATA.md)。当前质量状态与已知缺陷见 [CURRENT-STATE](docs/CURRENT-STATE.md) 与 [2026-11-30 审计落档](docs/QUALITY-AUDIT-2026-11-30.md)。
 
 ---
 
 ## 0. 30 秒认识
 
-- **形态**：87 个首屏 classic `<script>` + 28 个按需模块，全部挂在单一全局 `QB` 上；`js/**` 实际 109 个文件 / 24,957 行。无打包器、无 ESM、无运行时依赖。
-- **装配事实源**：`contracts/modules.json` 共 115 条（87 core + 28 on-demand），`index.html` 的 script 顺序必须逐条相等，`scripts/check-modules.mjs` 强制对账。
+- **形态**：87 个首屏 classic `<script>` + 28 个按需模块，全部挂在单一全局 `QB` 上；`js/**` 实际 109 个文件、24,957 行（含空行；非空 23,254 行）。无打包器、无 ESM、无运行时 npm 依赖。
+- **装配事实源**：`contracts/modules.json` 共 115 条（87 首屏 + 28 按需），`index.html` 的 script 顺序必须逐条相等，`scripts/check-modules.mjs` 强制对账。
 - **分层**：`sample → config → data → utils → vendor → modules → importers → entry`，依赖只允许从高 tier 指向低 tier；数据层不许点名领域模块，领域模块不许直接碰 DOM/渲染器。
 - **数据**：7 组 Repository 契约（banks / questions / progress / reviews / revlog / weights / backup），默认 `QB.LocalAdapter`；`DATA_BACKEND='api'` 时切 `QB.ApiAdapter`。
 - **复习**：FSRS-6，21 维权重，学习步 / 每日限额 / 保留率可按题库覆盖。
-- **质量**：41 个运行项（冒烟 + 40 套件）、6547 项断言、64 项性能门禁、CI 六格矩阵（Node 20 / 24 / 26 × UTC / Asia-Shanghai）。
-- **当前版本**：1.0.3；SW 缓存 `qforge-v94`；本地 schema `v7`；contentHash 去重键 `3:`。
+- **质量读数**：43 个运行项（冒烟 + 42 套件）、7,015 项断言、64 项阈值性能门禁、CI 六格矩阵（Node 20 / 24 / 26 × UTC / Asia-Shanghai）。断言与门禁数取自 `scripts/docs-baseline.json`（2026-11-30 W3 收口时 `docs-check --write` 刷新，同轮已实跑全量）。
+- **版本读数**：应用 1.0.3；SW 缓存 `qforge-v97`；本地 schema `v7`；contentHash 去重键 `3:`；HEAD `6669c86`（2026-11-24，542 个提交）。
+- **首屏体积**：共 95 个文件（87 个 index 内联 js），**345.1 KB gzip / 918.2 KB raw**（2026-11-30 W3 收口本机实测：Node 26.13、zlib 1.3.2.1；较 W2 收口的 340.2 KB / 906.8 KB 增 +4.9 KB gzip / +11.4 KB raw，逐卡来源见 [BENCH.md §3.2-2](docs/BENCH.md)）。`docs-baseline.json` 已于同轮刷新为同值，口径说明见 [CURRENT-STATE §1](docs/CURRENT-STATE.md)。
+- **已知质量事实**：全量审计评分 7.6/10，70 条分级风险（9 高 / 19 中 / 36 低 / 6 信息）；`docs-check --static` 在本轮文档重写前为 exit=1；测试替身 `scripts/lib/idb-memory.mjs` 缺 `IDBKeyRange`，生产区间读路径没有断言覆盖。不要把这些当成"已修"。
 
 一句话心智模型：**`app.js` 编排状态与渲染，Repository 负责持久化，领域模块只经契约与端口访问外部，UI 只读 State 并输出字符串 HTML。**
 
@@ -27,8 +29,8 @@
 - **图片题**：图片字节存 IndexedDB（`qforge/assets`，内容哈希去重、JPEG 压缩），不占 LocalStorage 配额；`.qbk` 题库包与 `.qfbk` 全量备份携带图片。
 - **题目 CRUD**：可视化新增 / 编辑 / 单删 / 勾选批删，按题型 / 难度 / 标签 / 关键词组合筛选与分页；材料题有专用嵌套编辑器。
 - **多题库**：新建 / 重命名 / 删除（级联）/ 切换；题目与用户数据按题库隔离。
-- **导入**：`.qbk`、JSON、CSV/TSV、Markdown、Excel（多工作表合并）、Word（含内嵌图片提取）、Anki `.apkg`、Quizlet；全部原生解析。支持粘贴、拖拽、URL 导入（快照落本地，8 MB / 15 s / CORS 约束）。JSON/.qbk 带内容校验和，导入预览核对损坏与修改。
-- **导出**：题库 / 错题本 / 收藏夹 → `.qbk`、JSON、CSV、XLSX、DOCX、Markdown、TXT、只读分享页（自包含答案/解析/内嵌图片）。CSV 对公式注入前缀加单引号；ZIP 导入有条目数 / 单条 / 总解压字节上限与 CRC32 校验。
+- **导入**：8 个解析器，覆盖 9 类格式 / 10 个扩展名（`json`、`csv/tsv`、`txt`(Quizlet)、`md`/`markdown`、`xlsx`、`docx`、`qbk`、`apkg`）；全部本地解析。支持粘贴、拖拽、URL 导入（快照落本地，8 MB / 15 s / CORS 约束）。JSON/.qbk 带内容校验和，导入预览核对损坏与修改。
+- **导出**：8 种格式——`.qbk`、JSON、CSV、XLSX、DOCX、Markdown、TXT、只读分享页（自包含答案/解析/内嵌图片）；其中 6 种标注"可再次导入"（qbk/json/csv/xlsx/docx/md）。CSV 对公式注入前缀加单引号；ZIP 导入有条目数 / 单条 / 总解压字节上限与 CRC32 校验。
 - **组卷与作答**：练习 / 考试双模式，考试时长、每题型数量与分值、计时 / 自动交卷、切出页面计数、刷新与切后台自动恢复；答题卡、章节顺序练、未答统计、结果页逐题回顾与简答/材料小问内联自评。
 - **间隔重复**：FSRS-6 调度、今日队列（新题 20 / 到期 200 默认，学习步优先 → 逾期在前 → 新题，额度跨会话每日累计）、每题历史评分分布、难卡标记、旧 SM-2 与 17 维权重自动回落。
 - **FSRS 个性化**：本地 revlog 训练 21 维权重，独立留出集 logloss 改善 ≥0.2% 才采纳；http(s) 下在专用 Web Worker 后台训练，`file://` 回退主线程；支持增量重训与全局/按库 preset。
@@ -69,25 +71,25 @@ node scripts/e2e-ci.mjs            # 无头浏览器 e2e
 
 ```text
 qforge/
-├── index.html                 # 唯一入口：71 个首屏 <script>，顺序即装配顺序
+├── index.html                 # 唯一入口：87 个首屏 <script>，顺序即装配顺序
 ├── css/style.css              # 深浅色变量 + 响应式
 ├── js/
 │   ├── data/                  # L1 数据层
 │   │   ├── contracts.js       # QB.KEYS 键布局 + 7 组 Repository 契约 + UIPort
 │   │   ├── wire.js            # snake_case ↔ camelCase 字段映射
 │   │   ├── store.js           # 物理后端：LocalStorage / IndexedDB 水合
-│   │   ├── local-adapter.js   # 本地 Repository 实现（分片/分桶/分段）
+│   │   ├── local-adapter*.js  # 本地 Repository 实现（分片/分桶/分段）
 │   │   ├── api-adapter.js     # REST 实现（默认不启用）
 │   │   ├── db.js              # 后端选择 + Repository 门面
-│   │   └── sample-data.js     # 内置样例题库
+│   │   └── sample-data.js     # 内置样例题库（18 题，覆盖 6 种题型）
 │   ├── utils/                 # L0 公共抽象：storage / helpers / question-id / judge-answer
 │   │                          #   / rich-text / annotation / assets / quota / zip-* / crc32 / time
-│   ├── importers/             # 12 个格式适配器 + registry + adapters（规范化/校验/contentHash）
+│   ├── importers/             # 8 个格式解析器 + registry + adapters（规范化/校验/contentHash）
 │   ├── modules/               # 领域与表现：quiz / fsrs / srs / bank / import / export / backup
 │   │                          #   / statistics / ui-renderer* / action-router / view-router / loader
 │   ├── workers/fsrs-worker.js # FSRS 训练 Worker
 │   └── app.js                 # boot / State / render / 切库 / 全局事件 / SW 注册
-├── sw.js                      # 离线壳（CACHE=qforge-v79）
+├── sw.js                      # 离线壳（CACHE=qforge-v97）
 ├── manifest.webmanifest       # PWA 清单
 ├── contracts/                 # modules.json（装配事实源）、adapters.json 等
 ├── scripts/                   # 开发工具与门禁（不随应用发布）
@@ -102,7 +104,7 @@ qforge/
 
 1. **有数据才算做完**：没有断言的功能不算完成。
 2. **本地与 CI 同一条命令**：不许"本地绿、CI 红"或反向。
-3. **门禁不放宽**：修门禁只能让它更准，不能为了变绿而删断言。
+3. **门禁不放宽**：修门禁只能让它更准，不能为了变绿而删断言或刷基线。
 
 ```bash
 npm run verify:fast   # 静态门禁 + 全量逻辑层测试 + docs-check --static + check-release
@@ -113,6 +115,8 @@ node scripts/docs-links.mjs              # 文档链接 / 代码行锚点 / §0 
 node scripts/docs-check.mjs --static     # 文档数字与基线对账
 node scripts/check-discipline.mjs --strict
 ```
+
+> **当前门禁状态**：2026-11-30 W1（P0-01~P0-07）实跑 `verify` → **exit=0**（41 个运行项 / 6,639 断言 / 64 项性能门禁 / `check-discipline --strict` 14/14）。因新增断言与 `js/**` 改动，同轮执行了 `docs-check --write` 刷新基线、`sw.js` CACHE 升到 v97 并 `sw-runtime --write-baseline`，另新增 `check-modal-contract.mjs` 判据；动作都在 W1 改动清单里逐条登记，不是"把门禁刷绿"。口径说明见 [CURRENT-STATE §1](docs/CURRENT-STATE.md)。
 
 细节见 [TESTING.md](docs/TESTING.md)（逐套件断言数与运行项）、[BENCH.md](docs/BENCH.md)（64 项性能门禁）、[DEVELOPMENT.md](docs/DEVELOPMENT.md)（环境、扩展、CI、文档规约）。
 
@@ -127,7 +131,7 @@ node scripts/check-discipline.mjs --strict
 
 ## 6. 硬约束（违反即门禁红或数据事故）
 
-- **零依赖**：不引入任何第三方运行时库；xlsx 解析由 vendored 的 `@idcu/format-xlsx-read` 提供，docx 解析/写入仍在项目侧。版本以 `ngm.lock` 为准，升级走 `ngm.json` / `check-ngm`。工具链钉住 ngm 正式版 `0.103.0`（`.ngm-version`），并启用 `supplyChain.trustPolicy: no-downgrade`；`npm run ngm:explain` 可在不执行脚本的前提下预览 `verify:fast` 的 pre/main/post 计划（需 PATH 上有匹配版本的 ngm）。
+- **零运行时 npm 依赖**：不引入第三方运行时库；xlsx 解析由 vendored 的 `@idcu/format-xlsx-read` 提供，docx 解析/写入仍在项目侧。版本以 `ngm.lock` 为准，升级走 `ngm.json` / `check-ngm`。工具链钉住 ngm 正式版 `0.103.0`（`.ngm-version`），并启用 `supplyChain.trustPolicy: no-downgrade`；`npm run ngm:explain` 可在不执行脚本的前提下预览 `verify:fast` 的 pre/main/post 计划（需 PATH 上有匹配版本的 ngm）。
 - **CSP 三处同步**：跨源后端 / WebDAV / URL 导入需同时改 `index.html` 的 CSP meta、`scripts/lib/security-headers.mjs` 的 `CSP`、`CONFIG.NETWORK.CSP_CONNECT_ALLOWLIST`。`script-src 'self'`，禁内联脚本与 `eval`。
 - **静态文件不暴露数据/开发文件**：参考服务拒绝点目录、`scripts`、`qforge-evaluation`、`CHANGELOG.internal.md`，并按绝对路径拒绝后端 `dataDir`。
 - **键布局唯一事实源**是 `js/data/contracts.js` 的 `QB.KEYS`；任何模块不得手拼 `user:` / `meta:` 前缀。
@@ -140,17 +144,21 @@ node scripts/check-discipline.mjs --strict
 **现行（会随代码更新）**
 
 - [文档地图与历史索引](docs/README.md) —— 所有文档的分类、阅读路径、历史档案与 supersede 说明
+- [当前状态与已知缺陷](docs/CURRENT-STATE.md) —— 什么叫绿、怎么验、回退路径、读数口径与三个首屏数字的对照
+- [2026-11-30 全量审计落档](docs/QUALITY-AUDIT-2026-11-30.md) —— 7.6/10 评分、70 条风险的仓内索引、同根问题簇
+- [下一步开发计划与任务清单](docs/ROADMAP-2026-11-30.md) —— P0→P3 波次、任务粒度、依赖与验收判据
+- [竞品全维度对比](docs/COMPETITORS.md) —— 2026-11-30 版：8 个产品 / 9 个维度 / 优势与差距
 - [开发与验证](docs/DEVELOPMENT.md) —— 环境、运行时配置、扩展指南、CI、文档规约；**§0 是版本读数的唯一声明处**
 - [架构设计](docs/ARCHITECTURE.md) —— 分层、功能域、运行链路、不变量、**已知问题与风险**
 - [数据契约](docs/ARCHITECTURE-DATA.md) —— 存储栈、键布局、分块、schema、跨标签、按需边界、SW 缓存
-- [模块清单](docs/modules.md) —— 99 条装配清单；细则分 [入口](docs/modules/entry.md) / [公共抽象](docs/modules/utils.md) / [数据与导入](docs/modules/data.md) / [业务模块](docs/modules/app.md)
+- [模块清单](docs/modules.md) —— 115 条装配清单；细则分 [入口](docs/modules/entry.md) / [公共抽象](docs/modules/utils.md) / [数据与导入](docs/modules/data.md) / [业务模块](docs/modules/app.md)
 - [测试矩阵](docs/TESTING.md) · [性能打点](docs/BENCH.md) · [E2E 与 CI](docs/E2E-CI.md) · [发布检查单](docs/RELEASE-CHECKLIST.md)
 - [数据存放与备份](docs/BACKUP.md) · [使用指南](docs/user-guide.md) · [REST 契约](docs/API-CONTRACT.md) · [间隔重复](docs/SRS.md)
 
 **历史（保留原文，不作为当前约定）**
 
-- [轮次记录 2026-11-13](docs/rounds/2026-11-13/README.md) · [变更档案](CHANGELOG.internal.md)（分卷在 `docs/changelog/`） · [过程快照](docs/archive/EVALUATION-2026-11-02.md)
-- 历史文档里的数字过期是正常的；判断当前值以本文 §0 与 `docs/DEVELOPMENT.md` §0 为准。
+- [轮次记录 2026-11-13](docs/rounds/2026-11-13/README.md) · [变更档案](CHANGELOG.internal.md)（分卷在 `docs/changelog/`） · [过程快照](docs/archive/EVALUATION-2026-11-02.md) · [2026-11-02 竞品快照](docs/COMPETITORS-2026-11-02.md)
+- 历史文档里的数字过期是正常的；判断当前值以 [CURRENT-STATE](docs/CURRENT-STATE.md) 与 [DEVELOPMENT §0](docs/DEVELOPMENT.md) 为准。
 
 ## 8. 设计原则
 
@@ -159,6 +167,12 @@ node scripts/check-discipline.mjs --strict
 - **公共抽象不重复**：判分、去重键、洗牌、存储、答案文本、权重仓归一都只保留一份实现。
 - **可迁移**：LocalStorage 键结构 ↔ 数据库表字段 ↔ 备份载荷一一对应，跨布局由 `wire.js` 转换。
 - **失败可见**：迁移、备份、同步、写盘失败必须提示并留诊断，不静默 `catch`。
+
+## 9. 已知质量状态（不要读成"已修"）
+
+- **审计结论**：工程质量 7.6/10；实现质量高于工程验证质量。数据迁移 / 备份 / FSRS 三块达到可交付水准，但门禁存在"基线自证"绕过，浏览器真实执行的 IDB 区间读、`onversionchange`、SW 更新、跨标签真并发缺少覆盖。
+- **最高优先级缺陷**：IDB 模式下 `*Fresh` 读命中本页缓存，导致写后回读校验恒真（H-01）；测试替身缺 `IDBKeyRange`，生产区间读零断言（H-05）；门禁基线可被一条命令刷绿（H-03/H-04）；诊断报告写入完整 `location.href` 可能泄露整库分享码（H-07）。
+- **行动入口**：[ROADMAP-2026-11-30](docs/ROADMAP-2026-11-30.md) 的 P0 波次。修完一项之前，文档、注释与提交说明都不得声称该项已防住。
 
 ## 许可
 

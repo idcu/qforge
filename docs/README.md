@@ -16,9 +16,11 @@
 | 4 | [ARCHITECTURE-DATA](ARCHITECTURE-DATA.md) | 看懂键布局、分片/分桶/分段、迁移与跨标签 |
 | 5 | [modules.md](modules.md) + [modules/](modules/entry.md) | 定位到具体文件与加载顺序 |
 | 6 | [TESTING](TESTING.md) + [BENCH](BENCH.md) | 知道改完跑什么、红线在哪 |
+| 7 | [2026-11-30 审计](QUALITY-AUDIT-2026-11-30.md) + [开发计划](ROADMAP-2026-11-30.md) | 知道哪些保护声明不可全信、下一轮先做什么 |
 
-只想改一处 UI：读 1、3、5，再查 [ARCHITECTURE §10](ARCHITECTURE.md) 的已知问题与影响面。
+只想改一处 UI：读 1、3、5，再查 [ARCHITECTURE §8](ARCHITECTURE.md) 的已知问题与影响面。
 只想改存储：读 1、3、4，再读 [STORAGE](STORAGE.md) / [DATABASE](DATABASE.md) 的对应小节。
+只想看"现在到底哪里不绿"：直接读 [CURRENT-STATE §2](CURRENT-STATE.md) 与 [审计落档](QUALITY-AUDIT-2026-11-30.md)。
 
 ## 1. 现行约定（权威层）
 
@@ -27,7 +29,9 @@
 | 文档 | 管什么 | 什么时候必须改 |
 |---|---|---|
 | [README](../README.md) | 产品定位、快速开始、部署、硬约束 | 能力边界、启动方式、发布流程变化 |
-| [CURRENT-STATE](CURRENT-STATE.md) | 当前 good 状态：绿的标准、一条命令验证、回退路径、版本/CACHE/断言读数 | 任何 `js/**`、门禁、断言、CACHE 变化 |
+| [CURRENT-STATE](CURRENT-STATE.md) | 当前 good 状态：绿的标准、一条命令验证、回退路径、版本/CACHE/断言读数、已知不绿项 | 任何 `js/**`、门禁、断言、CACHE 变化 |
+| [QUALITY-AUDIT-2026-11-30](QUALITY-AUDIT-2026-11-30.md) | 2026-11-30 全量审计的仓内落档：7.6/10 评分、70 条风险索引、同根问题簇、已修正的文档声明 | 审计结论被修复推翻，或新审计替代 |
+| [ROADMAP-2026-11-30](ROADMAP-2026-11-30.md) | 下一步开发计划与任务清单：P0→P3 波次、依赖、验收判据、竞品差距决策 | 任务完成/调整、优先级变化 |
 | [audit-2026-11-13](decisions/audit-2026-11-13.md) | 2026-11-13 审计到计划的决策：为什么、成立条件、翻案条件、被替代的旧判据 | 决策被推翻或新判据替代旧口径 |
 | [ngm-no-go](decisions/ngm-no-go.md) | ngm 适配层替换的否决理由、重启条件与落地配方 | 重启条件变化或重新评估 |
 | [DEVELOPMENT](DEVELOPMENT.md) | 环境、运行时配置、扩展指南、CI、文档规约、**§0 版本读数唯一声明处** | 命令、CI、版本、模块新增流程变化 |
@@ -35,14 +39,14 @@
 | [ARCHITECTURE-LAYERS](ARCHITECTURE-LAYERS.md) | tier 判据、依赖方向、例外通道、新文件落位 | 层级规则或 `check-layers` 判据变化 |
 | [ARCHITECTURE-DATA](ARCHITECTURE-DATA.md) | 存储栈、键布局、三种分块、数据形状、schema/迁移、跨标签、按需边界、SW 缓存 | 任何键名、schema、缓存策略变化 |
 | [ARCHITECTURE-DATA-FLOWS](ARCHITECTURE-DATA-FLOWS.md) | 22 条端到端数据流、判据编号与实测证据（配套附录，数字为当时快照） | 数据流/判据变化时追加，不改写旧编号 |
-| [modules.md](modules.md) | 99 条装配清单总览、按需包、加载顺序 | `contracts/modules.json` / `index.html` / `loader.js` 变化 |
+| [modules.md](modules.md) | 115 条装配清单总览、按需包、加载顺序 | `contracts/modules.json` / `index.html` / `loader.js` 变化 |
 | [modules/entry.md](modules/entry.md) | 入口层逐文件职责 | `app.js` / router / loader 变化 |
 | [modules/utils.md](modules/utils.md) | 公共抽象逐文件职责 | `js/utils/**`、`js/data/**` 变化 |
 | [modules/data.md](modules/data.md) | 数据层与导入器逐文件职责 | 适配器、导入器、迁移变化 |
 | [modules/app.md](modules/app.md) | 业务模块逐文件职责 | `js/modules/**`、`js/workers/**` 变化 |
 | [TESTING](TESTING.md) | 跑法、总闸、失败取证、CI 矩阵；逐套件表见附录 | 新增/删除测试、门禁变化 |
 | [TESTING-SUITES](TESTING-SUITES.md) | 41 个运行项的逐套件断言数与覆盖范围（由 `docs-check` 复算） | 新增/删除套件、断言数变化 |
-| [BENCH](BENCH.md) | 63 项性能门禁、测量口径、稳定性红线 | `bench.mjs`、预算、基线变化 |
+| [BENCH](BENCH.md) | 64 项性能门禁、测量口径、稳定性红线 | `bench.mjs`、预算、基线变化 |
 | [E2E-CI](E2E-CI.md) | 无头浏览器 e2e 的跑法、夹具、CI 腿 | e2e 脚本或 CI job 变化 |
 | [RELEASE-CHECKLIST](RELEASE-CHECKLIST.md) | 发版步骤、版本号、ledger、回滚 | 发布流程变化 |
 | [SECURITY](SECURITY.md) | CSP、响应头、静态文件白名单、ZIP/CSV 边界 | 安全边界变化 |
@@ -69,6 +73,7 @@
 | [EXPORT-FORMAT](EXPORT-FORMAT.md) | 导出对象/格式/扩展方式、题包分发 |
 | [user-guide](user-guide.md) | 面向最终用户的多题库/模式/快捷键/导入导出 |
 | [BACKLOG](BACKLOG.md) | 待办与已知取舍（不是承诺） |
+| [COMPETITORS](COMPETITORS.md) | 2026-11-30 竞品全维度对比：8 个产品 / 9 个维度 / 优势与差距 / 来源 |
 
 ## 3. 历史记录（保留原文，不作为当前约定）
 
@@ -83,7 +88,7 @@
 
 **ui-split 判据的 supersede 说明**（不改原文，在此标注）：
 - `specs/ui-split/spec.md` §4 的「每批首屏 gzip 增量 ≤ 0.5 KB，超出即停」已被 §8 的「全部拆完累计 ≤ 3 KB」预算取代。§4 与 §8 是两套判据，**以 §8 为准**；B1 实测 +1.0 KB、B2 实测 +3.0 KB，按 §8 判定通过。
-- §1 写的「69 个 core 脚本」「at=55」是拆分前快照；当前事实是 **71 个首屏脚本**（B1 dialogs、B2 views 已落位，core 不再单独拆），以 [modules.md](modules.md) 为准。
+- §1 写的「69 个 core 脚本」「at=55」是拆分前快照；当前事实是 **87 个首屏脚本**（B1 dialogs、B2 views 已落位，core 不再单独拆），以 [modules.md](modules.md) 为准。
 - 该 spec 的状态行「方案定稿，开始第一批」未回写为完成态；完成事实见 §8 实施记录。
 
 ### 3.2 变更档案
@@ -95,7 +100,7 @@
 ### 3.3 过程快照与设计稿
 
 - 全量审计：[2026-10-29](archive/EVALUATION-2026-10-29.md) · 全维度评估：[2026-11-01](archive/EVALUATION-2026-11-01.md) · 第二轮复核：[2026-11-02](archive/EVALUATION-2026-11-02.md)
-- 竞品对比：[当前文档](COMPETITORS.md) · [2026-11-02 快照](COMPETITORS-2026-11-02.md)
+- 竞品对比：[当前文档](COMPETITORS.md)（2026-11-30） · [2026-11-02 快照](COMPETITORS-2026-11-02.md)
 - 材料题：[规格](SPEC-material.md) · [M2 计划](SPEC-material-m2-plan.md) · [决策对比](SPEC-material-decisions.md)
 - 第三方迁移桥：[计划](MIGRATION-BRIDGE-PLAN.md) · [事实基线](MIGRATION-BRIDGE-FACTS.md)
 - [同步后端与插件位方案](SYNC-PLUGIN-PLAN.md) —— **设计稿，未实现**
@@ -115,6 +120,7 @@ node scripts/check-discipline.mjs --strict
 
 - **链接与锚点**：`docs/**/*.md` 与根 `README.md` 的所有相对链接必须存在；`file.md#L12-L34` 的行号不得超出文件行数。
 - **数字**：`README`、`CURRENT-STATE`、`DEVELOPMENT`、`TESTING`、`BENCH`、`BENCH-DATA` 里的运行项数、断言数、门禁数、首屏体积必须与 `scripts/docs-baseline.json` 和实测一致（`CURRENT-STATE` 已加入 `docs-check` 的 `DOCS_WITH_NUMBERS`）。新增测试后跑 `node scripts/docs-check.mjs --write` 刷新基线，再同步文档。
+- **日期快照例外**：[QUALITY-AUDIT-2026-11-30](QUALITY-AUDIT-2026-11-30.md) 与 [ROADMAP-2026-11-30](ROADMAP-2026-11-30.md) 是 2026-11-30 的审计/计划快照，不在 `DOCS_WITH_NUMBERS` 自动复算范围内；它们引用的当前读数以 [CURRENT-STATE](CURRENT-STATE.md) 为准。
 - **版本读数**：只有 [DEVELOPMENT §0](DEVELOPMENT.md) 与 [CURRENT-STATE](CURRENT-STATE.md) 的读数表可以声明 SW 缓存版本 / schemaVersion / 去重键版本；前者由 `docs-links` 与 `sw.js`、`migrate-core.js`、`question-id.js` 逐字核对，后者必须与前者一致。
 - **章节标题唯一**：同一文件内 H1/H2 不得重名；H3 只在同名 H2 小节内要求唯一。
 - **单文件体积**：单个文档 ≤ 60 KB 且 ≤ 600 行（`check-discipline` 第 11 问）；超限请拆分，不要删内容。

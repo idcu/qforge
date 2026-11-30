@@ -1,4 +1,4 @@
-/**
+﻿/**
  * qforge Service Worker —— 离线应用壳
  * 策略：安装时先预缓存 CORE（壳、图标、Worker 链、按需包），再按 index.html 的
  * 实际引用补齐首屏脚本与样式（首访后即可断网刷新）；同源 GET 采用「缓存优先 + 后台更新」
@@ -14,7 +14,7 @@
  * 见 CHANGELOG.internal.md da7c197 条目）；换代后 activate 会删除旧缓存，新 SW 下首次请求
  * 未命中即回源，能确定性拿到新资源，不必依赖后台 revalidate 是否跑完。
  */
-const CACHE = 'qforge-v95';
+const CACHE = 'qforge-v100';
 // 本站缓存命名空间（R-11）：activate 只清理自己的旧版本，绝不动同源其他应用的缓存
 const CACHE_PREFIX = 'qforge-';
 const CORE = [

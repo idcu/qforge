@@ -1,39 +1,88 @@
-# 当前 good 状态（CURRENT-STATE）
+# 当前状态与已知缺陷（CURRENT-STATE）
 
-> **这份文档是什么**：回答接手时最常问的四件事——现在什么算“绿”、怎么用一条命令验、出问题怎么退回上一个 good state、当前版本与 CACHE 读数各是多少。
-> **读数的唯一声明处**：第 1 节的数字由 `scripts/docs-check.mjs --static` 逐项复算（本文件已加入 `DOCS_WITH_NUMBERS`）；版本与 CACHE 另由 `scripts/check-release.mjs` 对 `sw.js` 与 `docs/release-ledger.json` 复核。
-> 本页只记“当前值”；历史读数在 [BENCH-DATA](BENCH-DATA.md)（D-10 起）与 [BENCH-DATA-HISTORY](BENCH-DATA-HISTORY.md)（D-1 ~ D-9），逐套件断言数在 [TESTING-SUITES](TESTING-SUITES.md)。
+> **这份文档是什么**：回答接手时最常问的四件事——现在什么算"绿"、怎么用一条命令验、出问题怎么退回上一个 good state、当前版本与读数各是多少；并把**已知不绿 / 已知无覆盖**的项单独列出，避免把"文档没写红"读成"系统没问题"。
+> **读数的唯一声明处**：版本 / CACHE / schema / 去重键由 `scripts/docs-links.mjs` 对代码常量逐行复核；运行项、断言数、门禁数、首屏体积由 `scripts/docs-check.mjs --static` 复核。历史读数在 [BENCH-DATA](BENCH-DATA.md) 与 [BENCH-DATA-HISTORY](BENCH-DATA-HISTORY.md)，逐套件断言数在 [TESTING-SUITES](TESTING-SUITES.md)。
+> **本页的重写日期**：2026-11-30。依据是代码现状 + 本轮实测 + [2026-11-30 全量审计](QUALITY-AUDIT-2026-11-30.md)，不是给旧读数打补丁。
 
-## 1. 当前读数（2026-11-15）
+## 1. 当前读数（2026-11-30）
 
 | 项 | 当前值 | 事实源 | 谁复核 |
 |---|---|---|---|
-| 应用版本 | **1.0.3** | `package.json` | `check-release`（≥ 台账） |
-| SW 缓存 | **qforge-v95** | `sw.js` 的 `CACHE` | `check-release`（≥ 台账）、`sw-runtime`（基线） |
+| 应用版本 | **1.0.3** | `package.json` 与 `js/config.js` | `check-release`（≥ 台账） |
+| SW 缓存 | **qforge-v100** | `sw.js` 的 `CACHE` | `check-release`、`sw-runtime` |
 | 上次对外发布 | 1.0.3 / qforge-v89 / 2026-11-14 | `docs/release-ledger.json` | `check-release` |
 | 存储 schema | **7** | `js/modules/migrate-core.js` | `migrate` 套件 |
 | contentHash 版本 | **3**（64 位） | `js/utils/question-id.js` | `smoke` / `shard` 套件 |
-| 测试规模 | **41 个运行项（冒烟 + 40 套件）**，**6547 / 6547 通过** | `scripts/test-all.mjs` | `test-all`、`docs-check --static` |
-| 性能门禁 | **64 项阈值** | `scripts/bench.mjs` | `bench --assert` |
-| 首屏体积 | 共 95 个文件（87 个 index 内联 js），**331.1 KB gzip / 883.3 KB raw** | 逐文件 `gzip -9` | `docs-check --static` |
+| 测试规模 | **43 个运行项（冒烟 + 42 套件）**，**7015 / 7015 通过** | `scripts/docs-baseline.json`（2026-11-30 W3 收口 `--write` 刷新，同日实跑） | `test-all`、`docs-check --static` |
+| 性能门禁 | **64 项阈值** | `scripts/bench.mjs` 的 `GATE_TOTAL` | `bench --assert` |
+| 首屏体积 | 共 95 个文件（87 个 index 内联 js），**345.1 KB gzip / 918.2 KB raw** | 2026-11-30 W3 逐文件 `gzip -9` 实测（Node 26.13 / zlib 1.3.2.1） | `docs-check --static` |
+| 代码规模 | 109 个 `js/**` 文件 / 24,957 行（含空行；非空 23,254 行） | 递归读取 `js/**/*.js` | 人工脚本复算 |
+| 提交 | HEAD `6669c86`，542 个提交，最后提交 2026-11-24 | `git rev-list --count HEAD` | —— |
+| 审计评分 | **7.6 / 10**；70 条风险（9 高 / 19 中 / 36 低 / 6 信息） | [审计落档](QUALITY-AUDIT-2026-11-30.md) | 本轮人工复核 |
 
-> 说明：`qforge-v82` 覆盖 2026-11-14 的两次纯移动拆分——切片 A 把 `ui-renderer-views.js` 按页面域拆为 base/home/quiz/lists/result 5 个文件（+3.2 KB gzip），切片 E 把 `migrate.js` 拆为 core/legacy/backend/entry 4 个文件（+3.3 KB gzip）。合计相对拆分前 +6.5 KB gzip / +3.6 KB raw，成因是逐文件 gzip 丢失跨文件窗口红利与每文件头部/包装开销。自 2026-11-14 起首屏体积仅测量与报告，不再作为拆分停手门禁；按需包上限门禁不变。判据变更见 `docs/rounds/2026-11-14/specs/split-roadmap/spec.md` §0 与 ui-split spec §8.2。`qforge-v83` 为 revlog 追加去重解析（`appendInternal` 的 `readSeg` 复用已读分段，净解析次数减半，首屏 +0.4 KB gzip）。`qforge-v84` 为写路径复用序列化文本（`setSync` 的 JSON 文本同时供落盘与 Quota 计费，旧值长度取自缓存条目，首屏 +1.1 KB gzip / +4.4 KB raw）。`qforge-v85` 为写路径序列化收口（IDB 计费复用 `_charLens` 长度、防抖 `set` 预序列化，首屏 +0.6 KB gzip / +2.3 KB raw）。`qforge-v86` 为分片拼接线性化（`concatShards` 由逐片 `Array#concat` 改为原地 `push`；50k 题整库 `readAll` 34.2→1.2 ms，逐项引用与顺序不变；首屏体积 317.5 KB gzip 无可显示变化）。`qforge-v87` 为冷启存储两处去重：迁移稳态快速路径（v7 且 meta 已是 v4 紧凑标记时不枚举物理状态键，未水合/旧库/半迁移/损坏态仍走完整检查）与 `readMap` 单次物理快照（`Storage.reviewStatesScoped`，不再把 50k 块内状态展开成逻辑键再逐键解析回来）；语义与合并顺序不变。`qforge-v88` 为首访回退收窄：新增模块级「缓存里是否存在带查询串的键」探针（宁真勿假：带查询串写入同步置位、activate 全量 `keys()` 重算、探测失败按真），仅当请求不带查询串且探针为假时跳过 `ignoreSearch`（此时回退必然落空，跳过不改变返回值）；首访每个纯路径请求省一次线性扫描（实测约 20 ms/条），离线与 `?v=`/`?r=1` 回退语义不变。同时把 activate 改为「先重算探针、再删旧缓存」：`caches.open()` 会创建不存在的缓存，原顺序下删除与新扫描交错会把旧版本缓存重建成空缓存（真实浏览器实测复现）。`qforge-v89` 为 v1.0.3 发版：应用版本号变更落在 `js/config.js`，按「任何 `js/**` 改动都必须 CACHE +1」规则递增缓存键，行为无变化。`qforge-v90` 为首屏整库装载结构改造（外壳水合）：启动只读全局键 + 当前库复习块 + 各库题目清单 `questions:<bank>:meta`，题目正文按窗口补读；作用域库与 `banks` 在同一次事务里解析（不再单发一次串行往返）；外壳态 `keys()`/`usageBytes()` 一律响亮拒绝（`NotHydratedError`），`navigator.storage.estimate` 只作物理字节诊断、禁止进入任何限额判断；首次 `ensure*` 后与全量视图逐字节一致（`idb.test` 钉死）。首屏 +5.6 KB gzip / +19.8 KB raw，主要来自按需扩窗与守卫代码。`qforge-v91` 修外壳水合遗漏：当前库的 `reviewMeta`/`reviewRev` 必须在 rest 补读中保留（否则 `ReviewStore.convertMetaLayout` 走不进稳态快速路径，每次启动枚举整库状态键；真机 50k 实测 +50 ms），新增 3 条断言钉死；首屏 +0.2 KB gzip。`qforge-v92` 为首页首帧退出整库装载（方案 A）：`needsFullQuestions` 收窄为 `search`/`stats`，首页首帧只读 O(1) 总数并以「统计中…」显式占位（`statsReady:false`，未就绪时「今日复习」强制保持 hot，`dueReview=0` 不得判成不紧急），题型分布与今日队列交给单飞 + 5000 题/块分块的延后任务补算（代次 + 库 + 视图三重守卫，块间让出主线程）；五处消费者（`startReview`、练习/考试开始、组卷、章节顺序练、错题重练）统一 `await QB.App.ensureBankQuestions()`，装载失败或「清单有题而读回空」一律抛错，绝不返回空题池；切库在任何 await 之前清空 `State.allQuestions`。`idb.test` 517 条不变，`ui-renderer` 220→230、`app-boot` 149→166 钉死占位/单飞/失败/切库语义。首屏 +3.0 KB gzip / +10.3 KB raw。`qforge-v93` 为首屏后阶段错误隔离：`boot()` 的整体 try 只覆盖到首屏渲染，其后的恢复答题 / 分享回链 / 注册 SW / 配额探测各自独立 try，失败经后台错误提示（同错误去重）上报，不替换已渲染界面、不阻断后续步骤；`app-boot` 166→182 钉死「失败后 `bootError` 仍为 null、主视图保留、后续步骤继续」。`qforge-v94` 为首访离线完整性：install 在 `CORE` 之后读取已缓存的 `index.html`，按其 `<script src>` 与样式表引用补齐首屏资源（不写死清单，避免与 index.html 漂移），补齐失败与 `CORE` 失败同等 reject；`sw-runtime` 50→57 钉死「首屏逐项进缓存、装完断网全部命中、补齐失败不 skipWaiting」。同批 `fsrs-opt` 权重写加跨标签 Web Locks（锁名 `qforge:fsrs-weights`，读改写整体在锁内；无 Web Locks 自动退回页内队列），新增 3 条断言。v93+v94 合计首屏 +1.6 KB gzip / +4.2 KB raw。
+### 1.1 首屏体积为什么有三个数字
 
-## 2. 什么叫“绿”
+| 来源 | gzip | raw | 生成/记录时间 | 是否参与门禁 |
+|---|---|---|---|---|
+| 旧 `CURRENT-STATE`（2026-11-15 重写时） | 331.1 | 883.3 | 2026-11-15 | 历史值，仅作对照 |
+| `scripts/docs-baseline.json`（旧） | 330.7 | 882.3 | 2026-11-15T11:29Z | 历史值；2026-11-30 W1 已刷新 |
+| `scripts/docs-baseline.json`（W1 记录，历史） | 333.1 | 889.3 | 2026-11-30 W1 收口 | 历史值；2026-11-30 W2 已刷新 |
+| `scripts/docs-baseline.json`（W2 记录，历史） | 340.2 | 906.8 | 2026-11-30 W2 收口 | 历史值；2026-11-30 W3 已刷新 |
+| `scripts/docs-baseline.json`（现行） | 345.1 | 918.2 | 2026-11-30 W3 收口 | **是**：P0-03a 起基线的 `firstScreen` 也参与比对（缺字段/与实测不一致即红） |
+| 终局实测（2026-11-30 收口） | 345.1 | 918.2 | 2026-11-30 | 是（gzip 与 raw 都参与：文档值、基线值、实测值三者对齐） |
+
+差异来源：2026-11-24 的 `chore(ngm)` 提交钉住 `@idcu/*` vendor 正式版，首屏引用的 vendor 文件字节随之变化；2026-11-30 W1 给 `scripts/lib/idb-memory.mjs` 补 `IDBKeyRange`、给分片写路径加真读盘校验，再叠加 P0-04~P0-07 的 js 改动，合计较 2026-11-15 基线 +2.4 KB gzip / +7.0 KB raw。**W2 收口**（P1-01…P1-15）再叠加 `statistics/search-filter/answer-normalize/assets/registry/backup/sync-dav/quiz-engine/quota/store/api-adapter/data-io` 的改动，较 W1 记录 **+7.1 KB gzip / +17.5 KB raw**（333.1→340.2 / 889.3→906.8）。**W3 收口**（P2-01…P2-14）再叠加 `app/rich-text/dom-patch/bank-manager/source/loader/exporter*/share-page/quiz-*` 与新增 `loader`、`quiz-session` 两个测试套件，较 W2 记录 **+4.9 KB gzip / +11.4 KB raw**（340.2→345.1 / 906.8→918.2）。三段合计自 HEAD 起 **+14.1 KB gzip / +35.1 KB raw**，全部是修复与新增断言的净增，**首屏没有上限门禁**（只有"文档值＝基线值＝实测值"的记账约束）。
+
+**W2 处理（2026-11-30，用户已授权每波一次跟随刷新）**：P1 系列新增断言后跑 `node scripts/docs-check.mjs --write` 刷新基线（6639 → 6807、333.1 → 340.2），并按仓库惯例 `sw.js` CACHE 升 v98 + `sw-runtime.test.mjs --write-baseline`（122 文件摘要）。逐卡动作见各 `backup/P1-*/CHANGES.md` 的「跟随动作」，波级读数列在 `backup/W2/CHANGES.md`。刷新的是"记录值"，不是判定阈值。
+
+**W1 处理（2026-11-30，与旧轮记录不同，照实更新）**：P0-04/P0-05/P0-06/P0-07 新增断言后跑 `node scripts/docs-check.mjs --write` 刷新基线（6547 → 6594 → 6639、330.7 → 332.4 → 333.1），并按仓库惯例 `sw.js` CACHE 升 v97 + `sw-runtime.test.mjs --write-baseline`。动作都在 `backup/W1/CHANGES.md` 与各卡 `backup/P0-*/CHANGES.md` 登记；刷新的是"记录值"，不是判定阈值，`docs-check` 的比对逻辑只变严（见下条）。
+
+**P0-03a（同轮）把口径收紧**：首屏测量改为「文本文件先做 CRLF→LF 归一、二进制原样」再逐文件 `gzip -9`；输出行打印 Node 与 zlib 版本（当前 `v26.13.0 / zlib 1.3.2.1-motley-456ae73`）；**基线 `firstScreen` 现在真正参与比对**（以前只写不读），**raw 也纳入文档比对**（以前只比 gzip）。判据变严，未放宽任何阈值。
+
+### 1.2 本轮门禁状态（照实记录）
+
+- **W1 收口实测**：`npm run verify` → **exit=0**；`test-all` 41 项 / 6639 断言 / 0 失败；`bench --assert` 64/64；`check-discipline --strict` 14/14。
+- **同轮跟随动作**：`docs-check --write`（断言数与首屏基线）、`sw.js` CACHE v96 → v97、`sw-runtime --write-baseline`（预缓存摘要）。三者均因"新增断言 / 改动 `js/**`"触发，属仓库规约要求的强制同步，不是放宽判据。
+- **本轮新增判据**：`scripts/check-modal-contract.mjs`（弹窗 Promise 契约，自带 `--selftest` 8 条）已接入 `verify:fast`，与 `check-async-hygiene` 同级。
+- **W2 收口实测**：`npm run verify` → **exit=0**；`test-all` 41 项 / 6807 断言 / 0 失败；`bench --assert` 64/64；`check-discipline --strict` 14/14；首屏 340.2 / 906.8；CACHE v98。
+- **W3 收口实测**：`npm run verify` → **exit=0**；`test-all` **43 项 / 7015 断言 / 0 失败**；`bench --assert` 64/64；`check-discipline --strict` 14/14；首屏 345.1 / 918.2；CACHE v100（体积收口时为预缓存摘要一致性再 +1）。
+- **终局收口实测（2026-11-30 最后一次全量）**：`npm run verify` **exit=0**；`test-all` 43 项 / 7015 断言 / 61.3 s；`bench --assert` 64 项全过（heapUsed +3.47 MB ≤ 40 MB）；`docs-check --static` 全一致；`check-discipline --strict` 14/14 → L4；体积五个口径全绿（import 61.6/65、export 27.7/30、editor 26.5/27、backup 29.5/30、全包 126.2/129）。
+
+## 2. 已知不绿 / 已知无覆盖（不能当作已完成）
+
+| 编号 | 事实 | 影响 | 证据位置 |
+|---|---|---|---|
+| H-01 | ~~IDB 模式下 `Storage.getFresh` 命中本页待写/缓存，分片 `append/update/remove` 的"写后回读校验 + 冲突重试"恒真~~ **W1 已修**：写路径改走 `Storage.readBack/readBackScoped`（真 IDB 读），迁移锁同样真读盘 | 残留：无分布式 CAS，最后写入者获胜仍是既有语义（已在测试注释里写明） | `js/utils/storage.js` 的 `readBack`；`scripts/idb.test.mjs` 的 P0-01 段 |
+| H-05 | ~~`scripts/lib/idb-memory.mjs` 没有 `IDBKeyRange`，而生产走 `IDBKeyRange.bound` 区间读~~ **W1 已修**：替身补齐 `IDBKeyRange` + `onversionchange`/`blocked` 派发 + `stats()` 计数 | 区间读路径现有 10+ 条边界断言，且用计数器证明生产分支真被执行 | `scripts/lib/idb-memory.mjs`；`scripts/idb.test.mjs` 的 P0-02 段 |
+| H-02 | ~~首屏口径三值并存；gzip 不归一换行、不锁 zlib 版本；raw 不校验~~ **W1 已修（P0-03a）**：文本先 CRLF→LF、输出 Node/zlib 版本、`firstScreen` 基线参与比对、raw 纳入文档比对 | 残留：跨 Node 版本对照（P0-08 第 3 条）待授权后补 | `scripts/docs-check.mjs` 的 `measureFirstScreen/firstScreenProblems`；`--selftest` |
+| H-03 | ~~`check-async-hygiene --write-baseline` 把当前所有违规写成豁免，reason/expires 硬编码~~ **W1 已修（P0-03b）**：`--write-baseline` 只收紧（新增违规 exit 1）；豁免改为 `--allow` 显式登记，缺 reason/expires 或过期即红（expires ≤ 90 天） | 残留：无 | `scripts/check-async-hygiene.mjs`；29 条 `--selftest` |
+| H-04 | ~~`docs-check --static` 的断言数只与基线自洽；断言数取自套件自报末行~~ **W1 已修（P0-03c）**：`test-all` 逐行核 `  ✓ ` / `  ✗ ` 计数并与自报末行比对，下降必须先在 `scripts/assert-drop-notes.json` 声明 | 残留：无（41 个套件实测一致） | `scripts/test-all.mjs` 的 `parseDetailLines/classify` |
+| H-08 | ~~三条恒真断言：自比较、orelse 恒真、双分支都通过且不比较权重~~ **W1 已修（P0-04）**：改为区间/严格小于断言，并给 FSRS 优化补 5 条"拒绝=权重逐字节不变 / 采纳=换新"断言 | 残留：无 | `scripts/sched.test.mjs`；`scripts/fsrs-opt.test.mjs` |
+| H-07 | ~~诊断报告写入完整 `location.href`（可能含 `#share=` 整库分享码）~~ **W1 已修（P0-06）**：报告只保留 `origin+pathname`，查询串/哈希一律剥离 | 残留：无 | `js/modules/boot-diagnostics.js` 的 `safeHref` |
+| H-09 | ~~结果页 `meta.title` 未转义~~ **W1 已修（P0-06）**：`esc(meta.title)` | 残留：无 | `js/modules/ui-renderer-views-result.js` |
+| H-06 | ~~行式导入的内联题型标记不锚定~~ **W1 已修（P0-05）**：题型词表唯一化，只认「括号内」或「行首（可带编号）」两种锚定位置 | 残留：词表随新题型需人工扩充 | `js/importers/line-parser.js` |
+
+**70 条风险处置（2026-11-30 收口）**：已修 **60** 条（H-01…H-09 共 9、M-01…M-19 共 19、L 类 32），未修/降级 **4** 条（L-12 `file://` 训练主线程回退、L-25 API 批量串行与 ETag 缓存无上限、L-26 历史全局读改写、L-27 `attempt.to` 无字段白名单），信息类 **6** 条（I-01…I-06，均为已声明的取舍或文档措辞）。逐条归属与理由见 [审计落档](QUALITY-AUDIT-2026-11-30.md) §4–§7 与 ROADMAP §7。**修完并有回归断言之前，代码注释、文档与提交说明都不得声称该项已防住。**
+
+## 3. 什么叫"绿"
 
 一次判定要同时满足：
 
 1. `npm run verify` **退出码 0**，且输出中没有 `✗` / `FAIL` / `失败` 行；
-2. `test-all` 打印 `41` 个运行项、`6547 / 6547 通过`、`0 失败`；
-3. `bench --assert` 的 64 项门禁全部通过（不是“允许若干项超阈值”）；
+2. `test-all` 打印 43 个运行项、7015 / 7015 通过、0 失败（2026-11-30 W3 实跑）；
+3. `bench --assert` 的 64 项阈值全部通过（不是"允许若干项超阈值"）；
 4. `docs-check --static` 全部一致，`check-release` 通过；
 5. `check-discipline --strict` 0 新增豁免、0 新增问题。
 
-**允许存在的告警**：`docs-links` 的“本机绝对路径不可复现”告警不阻断（当前 7 条，属于既有文档的本地路径说明）；除此之外的 `⚠` 都要当作未完成处理。
+**允许存在的告警**：`docs-links` 的"本机绝对路径不可复现"告警不阻断（历史文档里仍有若干条）；除此之外的 `⚠` 都要当作未完成处理。
 
-**已知盲区（必须知道）**：`verify` 里的 `docs-check --static` 读的是 `scripts/docs-baseline.json`，**不会重跑测试**。改过断言、门禁或首屏文件后，必须执行一次 `node scripts/docs-check.mjs --write` 刷新基线，否则会出现“文档数字绿、实测已漂移”。发版前用 live 模式（不带 `--static`）再跑一次复核。2026-11-15 起 `docs-check` 额外校验「N 个运行项 / M 断言」这句期望读数与 §1/基线同源——此前本文件 §3 写 6379、§1 与基线均为 6521，因落在所有既有模式之外长期无人发现。
+**必须知道的盲区**：
 
-## 3. 一条命令验证
+- `verify` 里的 `docs-check --static` 读 `scripts/docs-baseline.json`，**不会重跑测试**；改过断言、门禁或首屏文件后，不刷新基线就会出现"文档数字绿、实测已漂移"。
+- 但**不许用 `--write` 把新违规写成基线**：刷新基线只能用于"数字有意的、已审阅的变化"，且必须单独提交、写明原因。当前基线与工作区一致（345.1 gzip / 918.2 raw，7 015 断言，2026-11-30 W3 收口刷新）。
+- `tests` 的断言计数来自套件自己打印的末行，不是结构化报告；"数字对得上"不等于"断言还在"。
+
+## 4. 一条命令验证
 
 ```bash
 npm run verify
@@ -42,37 +91,37 @@ npm run verify
 它依次执行：
 
 - `verify:fast`：`check-ngm` → `check-modules` → `check-layers` → `check-deps` → `check-csp` → `check-changelog` → `check-deletions` → `docs-links` → `check-ci-coverage` → `check-async-hygiene` → `check-bundle-size` → `test-all` → `docs-check --static` → `check-release`；
-- `bench`：`node --expose-gc scripts/bench.mjs --assert`（64 项门禁）；
+- `bench`：`node --expose-gc scripts/bench.mjs --assert`（64 项阈值）；
 - `check-discipline --strict`：架构纪律扫描（文件规模、层边界、豁免到期等）。
 
 只想快速看代码与测试是否还活：`npm run test`（等价于 `check-ngm` + `test-all`，不覆盖文档、发布与性能门禁）。
 
-期望读数：`test-all` 41 个运行项 / 6547 断言 / 0 失败；`bench` 64/64；全部退出码 0。任何一步非 0 都不算绿。
+期望读数：`test-all` 43 个运行项 / 7015 断言 / 0 失败；`bench` 64/64；全部退出码 0。任何一步非 0 都不算绿。
 
-## 4. 出问题怎么退回上一个 good state
+## 5. 出问题怎么退回上一个 good state
 
 按顺序做，**不要跳步**：
 
-1. **先保住数据**：让用户/自己导出全量备份（含图片资产的 `.qfbk`）。本批起导出端与导入端共用同一体积上限（64 MiB），超限会明确拒绝并提示“分库导出”；不要手工绕过。
+1. **先保住数据**：让用户/自己导出全量备份（含图片资产的 `.qfbk`）。导出端与导入端共用 64 MiB 上限，超限会明确拒绝并提示"分库导出"；不要手工绕过。
 2. **代码回退**：对坏提交做 `git revert <commit>`，或把分支指回上一个已验证提交；**不要用 tag 回滚**，也不要把 `CACHE` 退回旧号。
-3. **CACHE 前进**：回滚本身也改动 `js/**` 或 `index.html` 时，`CACHE` 必须 +1（例如 `qforge-v84`），再用 SW 运行时套件的 `--write-baseline` 刷新基线；否则已装 SW 的用户会继续拿坏缓存。
-4. **数据兼容**：schema 当前为 7；若坏版本已写入新布局，回退版本可能读不懂。此时不要反复启动旧版本，先用备份恢复；迁移类修复必须带“旧数据向前修复”路径（见 [审计决策档案](decisions/audit-2026-11-13.md) §2）。
+3. **CACHE 前进**：回滚本身也改动 `js/**` 或 `index.html` 时，`CACHE` 必须 +1（例如 `qforge-v100`），再用 SW 运行时套件的 `--write-baseline` 刷新基线；否则已装 SW 的用户会继续拿坏缓存。
+4. **数据兼容**：schema 当前为 7；若坏版本已写入新布局，回退版本可能读不懂。此时不要反复启动旧版本，先用备份恢复；迁移类修复必须带"旧数据向前修复"路径（见 [审计决策档案](decisions/audit-2026-11-13.md) §2）。
 5. **复验**：回到 good state 后重跑 `npm run verify`，逐项对照本页第 1 节读数；数字不符说明回退不完整。
 
-## 5. 读数的事实源
+## 6. 读数的事实源
 
 | 读数 | 唯一来源 | 刷新命令 |
 |---|---|---|
-| 运行项 / 断言总数 | `scripts/test-all.mjs` 末尾合计 | `node scripts/docs-check.mjs --write` |
+| 运行项 / 断言总数 | `scripts/test-all.mjs` 末尾合计 | `node scripts/docs-check.mjs --write`（需授权） |
 | 逐套件断言数 | 各套件打印 + `docs/TESTING-SUITES.md` | 同上 |
 | 性能门禁条数 | `scripts/bench.mjs` 的 `GATE_TOTAL` | `node --expose-gc scripts/bench.mjs --assert` |
-| 首屏文件数 / 体积 | `docs-check` 的固定文件集合 | `node scripts/docs-check.mjs --write` |
+| 首屏文件数 / 体积 | `docs-check` 的固定文件集合 + 工作区字节 | 实测：`node scripts/docs-check.mjs --static` |
 | SW 缓存与哈希 | `sw.js` + `scripts/sw-baseline.json` | SW 运行时套件加 `--write-baseline` |
 | 应用版本 / 发布台账 | `package.json` + `docs/release-ledger.json` | 发版时手工同步 |
 
-## 6. 维护规则
+## 7. 维护规则
 
 - 改 `js/**` 或 `index.html` → `CACHE` +1、刷新 `sw-baseline`、更新本页第 1 节。
-- 增删断言或门禁 → `docs-check --write`，同步 [TESTING-SUITES](TESTING-SUITES.md)、[BENCH-DATA](BENCH-DATA.md) 与本页。
+- 增删断言或门禁 → 先说明原因，再 `docs-check --write`，同步 [TESTING-SUITES](TESTING-SUITES.md)、[BENCH-DATA](BENCH-DATA.md) 与本页。
 - 对外发布 → 更新 `release-ledger.json` 与 `package.json` 版本；`CACHE` 继续单调递增。
-- 本页不写“应该”“大概”：所有数字必须能被上面的命令复算；算不出来就删掉，不要留下静默绿的读数。
+- 本页不写"应该""大概"：所有数字必须能被上面的命令复算；算不出来就标注"未重跑"或删掉，不要留下静默绿的读数。

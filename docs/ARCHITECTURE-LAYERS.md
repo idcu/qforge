@@ -52,7 +52,7 @@
 3. **数据层（`js/data/*`）不得反向点名领域模块**（`QB.SchedSettings` / `QB.Backup` / `QB.UIRenderer`）；`check-layers` 扫描 `js/data/*.js`（去注释后）强制。
 4. **领域模块不得直接碰 DOM/渲染器**；UI 能力只经 `QB.UIPort`（`toast` / `confirm` / `openModal` / `closeModal` / `renderImportChecksum`）。端口未注入时 `toast` 等降级为 no-op、`confirm` 视为取消，保证无 DOM 环境可测。
 5. **`allowUpward` 应为 0**：T07 已用 `QB.UIPort` 消除全部 L2 → `ui-renderer` 例外；`check-modules` 报告「已登记例外 0」。新增例外必须同时说明理由、加测试、改门禁，不允许静默放行。
-6. `check-deps` 另行守住未登记的 `QB.<symbol>` 引用与双向环。
+6. `check-deps` 另行守住未登记的 `QB.<symbol>` 引用与双向环。符号引用按三种写法统计（`QB.X` / `QB['X']` / `const { X } = QB`），**下标与解构不是绕行通道**。
 
 ## 3. 两个反向通道（不要绕开）
 

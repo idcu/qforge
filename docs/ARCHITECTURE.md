@@ -226,7 +226,7 @@ qforge 是一个**离线优先的单机刷题 / 考试 / 间隔复习 PWA**：�
 
 ## 8. 已知问题与风险
 
-> 这些是 2026-11-13 逐行分析确认的**现存缺陷/薄弱面**。复核状态分四档：**已复核** = 主控直接读代码确认；**待复核** = 子分析者报告、主控只核对了结构未复现；**已修复** = 已合入且带回归断言（条目内写提交号）；**已修复（部分）/有意取舍** = 已修但保留明确边界或语义选择，条目内写明残留。§8 #5–#11 已于 2026-11-13 逐条复核并收口。修之前先按"验证方式"复现。
+> 这些是 2026-11-13 逐行分析确认的**现存缺陷/薄弱面**。复核状态分四档：**已复核** = 主控直接读代码确认；**待复核** = 子分析者报告、主控只核对了结构未复现；**已修复** = 已合入且带回归断言（条目内写提交号）；**已修复（部分）/有意取舍** = 已修但保留明确边界或语义选择，条目内写明残留。§8 #5–#10 已于 2026-11-13 逐条复核并收口；**#11 在 2026-11-30 全量审计中复核为「声明失效」**（H-01），见下方条目与 [审计落档](QUALITY-AUDIT-2026-11-30.md)。修之前先按"验证方式"复现。
 
 | # | 严重度 | 位置 | 问题 | 复核状态 | 验证方式 |
 |---|---|---|---|---|---|
@@ -240,13 +240,14 @@ qforge 是一个**离线优先的单机刷题 / 考试 / 间隔复习 PWA**：�
 | 8 | 中 | `js/data/local-adapter.js` `questions.update` | 本地实现忽略 `baseUpdatedAt`，并发编辑静默覆盖 | **已修复**（提交 `5613bbb`）：`update(id, patch, opts)` 写前校验，冲突抛 `status=409`、`code='CONFLICT'`（与 api/banks 同形） | `scripts/shard.test.mjs` «#8 本地题目更新遵循 baseUpdatedAt»（修复前 2 红） |
 | 9 | 中 | `js/modules/fsrs-opt.js` 保存权重 | 无互斥的整 store 读改写，跨作用域训练可丢 preset | **已修复（页内队列 + 跨标签 Web Locks）**：`saveWeights`/`resetWeights` 先经 `enqueueWrite` 保序，再取同名锁 `qforge:fsrs-weights` 把「读 → 改 → 写」整体包住；无 Web Locks 的环境自动退回页内队列（等同修复前语义），存储格式不变 | `scripts/fsrs-opt.test.mjs` «#9 权重保存串行化»（修复前 2 红）+ «#9b 跨标签互斥»（锁名、读写删全在锁内） |
 | 10 | 中 | `js/modules/srs-store.js` `srsRecorded` 置位 | 置位早于真正落盘，pagehide 时机可能永久漏记 | **已修复（有意取舍：at-least-once）**：`collectGraded` 只入内存 in-flight，写盘成功后 `markGraded`；pagehide 不再漏记，代价是「已写、置位前崩溃」的极小窗口可能重复记一次评分 | `scripts/srs.test.mjs` «#10 srsRecorded 不早于落盘»（修复前 4 红） |
-| 11 | 低 | `js/data/local-adapter.js` `questions.update/remove`（`append` 已有 P0-3 保护；范围小于原判） | 双标签同时写同一分片可能丢题 | **已修复（部分）**（提交 `5613bbb`）：写入前 `locateFresh` + 写后回读校验 + 3 次重试，失败抛 `UPDATE_CONFLICT`/`REMOVE_CONFLICT`；未引入 Web Locks、未改存储格式，fresh 读与整段写之间的极小窗口仍在 | `scripts/shard.test.mjs` «#11 双标签更新/删除同一分片不丢改动»（修复前 3 红） |
+| 11 | **高（2026-11-30 复核）** | `js/data/local-adapter.js` `questions.update/remove`（`append` 已有 P0-3 保护；范围小于原判） | 双标签同时写同一分片可能丢题 | **声明失效（IDB 模式）**：2026-11-30 审计 H-01 证实 `Storage._freshValue` 在 IDB 分支命中本页缓存/待写，写后回读比较的是同一份内存数据，故 `UPDATE_CONFLICT`/`REMOVE_CONFLICT` 在 IDB 下不会触发；LS 降级路径与 BroadcastChannel 合并钩子的最终自愈仍有效 | `scripts/shard.test.mjs` 现有用例在 IDB 替身下不能证明该保护；修复与确定性负控见 [ROADMAP P0-01](ROADMAP-2026-11-30.md) |
 
 处理原则：
 
 - 1、2、3 已在 2026-11-13 修复（提交 `5613bbb`）：1 用「全局索引前 `ensureAll`」而非把 `NotHydratedError` 改回"返回空数组"；2 用**补包**而非把 exporter 改成延迟 `require`；3 保留 `renderFsrsCard`。
 - 4 已于 2026-11-15 修复（`qforge-v94`）：install 期按 `index.html` 实际引用补齐首屏脚本/样式，装完即可断网刷新；见上表 #4。
-- 5–11 已于 2026-11-13 修复（提交 `5613bbb`，2026-11-14 入库）：状态已回填提交号，不要重复追。
+- 5–10 已于 2026-11-13 修复（提交 `5613bbb`，2026-11-14 入库）：状态已回填提交号，不要重复追。
+- 11 曾于 2026-11-13 记为"已修复（部分）"，2026-11-30 审计复核为**声明失效**：IDB 模式下回读校验恒真。修复前不得把 #11 计入已收口；任务与负控见 [ROADMAP P0-01](ROADMAP-2026-11-30.md)。
 
 ## 9. 修改前的检查清单
 

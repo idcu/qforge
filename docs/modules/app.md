@@ -65,7 +65,7 @@
 | `favorites.js` | 收藏夹薄封装 |
 | `history.js` | 历史记录 + `stats` 聚合 |
 | `statistics.js` | `overview/typePerformance/suggestions/dailyActivity/forecast`；正确率统一走 `QB.Helpers.accuracyOf` |
-| `search-filter.js` | `haystack`（题干 + 选项 + 答案/填空/参考答案 + 解析 + 材料 + 分类 + 标签，材料题递归）、`search/filter/highlight/categories/tags`；高亮先转义后正则，XSS 安全 |
+| `search-filter.js` | `haystack`（题干 + 选项 + 答案/填空/参考答案 + 解析 + 材料 + 分类 + 标签，材料题递归）、`search/filter/highlight/categories/tags`；检索文本与关键词归一都走 `QB.searchText` / `QB.searchKey`（与仓储层同口径），`haystack` 按题目对象缓存（`cacheStats()` 可读、`clearCache()` 可作废）；高亮先转义后正则，XSS 安全 |
 
 ## 4. 导入、导出、备份、同步与迁移
 
