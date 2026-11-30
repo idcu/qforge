@@ -198,11 +198,20 @@
    *           defaultLoss?:number, loss?:number, trainLoss?:number, defaultTrainLoss?:number,
    *           improvement?:number, weights?:number[]}}
    */
+  /** 两组权重数值上是否相同（长度任一不等即不同；用于判定是否真的热启动） */
+  function sameWeights(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
   function computeTrain(revlog, opts) {
     opts = opts || {};
     const baselineWeights = opts.initWeights || QB.FSRS.DEFAULT_W; // 门控/回退基线（默认官方）
     const startWeights = opts.startWeights || baselineWeights;      // 优化起点（增量热启动）
-    const warmStarted = startWeights !== baselineWeights;
+    // 按值比较而不是引用：持久化的权重读出来是新数组，
+    // 若数值与官方默认一致，起点并没有「更热」，标成热启动会写错元数据（L-11）
+    const warmStarted = !sameWeights(startWeights, baselineWeights);
     const iterations = opts.iterations || ITERATIONS;
     const subsample = opts.subsample || TRAIN_SUBSAMPLE;
     const diag = diagnose(revlog);
@@ -264,6 +273,6 @@
     EPS_P, LR, EPS_LOSS,
     WORKER_TIMEOUT_MS, BOUNDS,
     buildSequences, countSamples, sampleSequences, loss, gradient, clampWeights, optimize,
-    againInSeqs, diagnose, computeTrain
+    againInSeqs, diagnose, computeTrain, sameWeights
   };
 })(typeof window !== 'undefined' ? window : globalThis);

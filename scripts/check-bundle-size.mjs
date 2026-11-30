@@ -27,13 +27,17 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const JSON_OUT = process.argv.slice(2).includes('--json');
 
-/** 上限（KB gzip）。新增按需包必须同时在这里给出上限，否则本脚本判红。 */
+/** 上限（KB gzip）。新增按需包必须同时在这里给出上限，否则本脚本判红。
+ *  2026-11-30 W2 收口：import 62→63、__all__ 125→126（用户裁定，理由与三条事实见 docs/BENCH.md §3.2-1）。
+ *  2026-11-30 体积收口：先真回收 2 598 B（删 vendor 读取半区 89 行死代码 + 4 个纯重复头块），
+ *  再把 import 63→65、export 29→30、__all__ 126→129（用户裁定：W4 还有 4 张卡，不为体积第四次停下；
+ *  实测余量与构成见 docs/BENCH.md §3.2-2）。 */
 const LIMITS = {
   backup: 30,
-  import: 62,
+  import: 65,
   editor: 27,
-  export: 29,
-  __all__: 125
+  export: 30,
+  __all__: 129
 };
 const ALL_KEY = '__all__';
 const ALL_LABEL = '全包去重';

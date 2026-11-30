@@ -203,17 +203,28 @@
     box.hidden = text === '未解析出任何题目';
   }
 
+  /** P1-12：未落库时回收本次解析新建的图片资产（只删追踪到的「新建」id，既有去重资产不动） */
+  async function releaseImportAssets(result) {
+    const ids = (result && result.assetIds) || [];
+    if (!ids.length || !QB.Assets || typeof QB.Assets.remove !== 'function') return;
+    for (const id of ids) {
+      try { await QB.Assets.remove(id); } catch (e) { /* 回收失败不改写导入结论 */ }
+    }
+    result.assetIds = [];
+  }
+
   /** 解析结果 → 预览 → 落库（文件/粘贴/拖拽/URL 共用）；source 为来源描述 */
   async function commitImport(bank, result, source, returnFocusTo) {
-    // C015：致命校验错误（材料题 <2 小问）→ 整包拒绝，0 次写、不进入预览。
+    // 每条「不落库」出口都回收本次解析写入的图片资产，避免孤儿占配额（P1-12）
+    const reject = async () => { await releaseImportAssets(result); return null; };    // C015：致命校验错误（材料题 <2 小问）→ 整包拒绝，0 次写、不进入预览。
     // 必须先于「0 题」判断：此时 questions 可能非空（同包还有正常题），拒绝必须覆盖整包。
     if (result.errors && result.errors.length) {
       showImportFailure(result, returnFocusTo);
-      return null;
+      return reject();
     }
     if (!result.questions.length) {
       showImportFailure(result, returnFocusTo);
-      return null;
+      return reject();
     }
     // 分阶段水合（Phase 0 批次2）：导入是整库读写（合并预检读库内已有题、写入重排分片），
     // 先确保目标库可见；否则对非当前库的合并预检会基于空视图给出错误结论。
@@ -230,7 +241,7 @@
         questions: [],
         errors: [QB.Annotation.overflowText(annotationCheck, '请删减批注后重试，或导入不含批注的版本；本次未写入任何题目。')]
       }, returnFocusTo);
-      return null;
+      return reject();
     }
     // G4：分发包重复导入识别（同 id+版本 → 显式选择；同 id 新版本 → 仅提示，按合并去重）
     const manifest = result.meta && result.meta.manifest;
@@ -241,7 +252,7 @@
         const action = await askDuplicate(manifest, prevSame, returnFocusTo);
         if (!action || action === 'skip') {
           UI.toast('已跳过题包 v' + (manifest.version || ''), 'ok');
-          return null;
+          return reject();
         }
         presetMode = action;
       } else {
@@ -265,10 +276,10 @@
           + '（已用 ' + QB.Quota.formatBytes(QB.Quota.usageBytes()) + ' / 上限 ' + QB.Quota.formatBytes(limit)
           + '）。请先导出备份并删除部分题库后重试。']
       }, returnFocusTo);
-      return null;
+      return reject();
     }
     const choice = await showPreview(bank, result, presetMode, returnFocusTo);
-    if (!choice) return null;
+    if (!choice) return reject();
     // C026：合并模式要算上库内已有批注（覆盖模式已在上方按本次题包单独判定）。
     // 保守口径：不扣除与已有题重复（会被跳过）的部分，宁可提前拒绝也不越限写入。
     if (choice.mode !== 'overwrite' && annotationCheck && annotationCheck.bytes > 0) {
@@ -280,7 +291,7 @@
             questions: [],
             errors: [QB.Annotation.overflowText(merged, '合并后超出上限。请删减批注或改用「覆盖」导入；本次未写入任何题目。')]
           }, returnFocusTo);
-          return null;
+          return reject();
         }
       } catch (e) {
         // 读取失败不在这里阻断：真正的落盘失败仍由 insertMany 回滚 + 错误反馈兜底
@@ -303,7 +314,7 @@
       return res;
     } catch (e) {
       UI.toast('写入失败（已回滚到导入前状态）：' + e.message, 'err');
-      return null;
+      return reject();
     }
   }
 
@@ -347,18 +358,40 @@
       }
     }
     let routed = null;
+    // L-21：保留 .txt 分支的真实原因。旧实现 catch 里直接置 null，用户只看到 Markdown 的
+    // 「未能识别题目」，两列/CSV 真正的失败原因（如表头缺失）被回退掩盖。
+    let txtReason = '';
     try {
       routed = await QB.Importers.runImport({ name: '粘贴.txt', text: trimmed });
     } catch (e) {
-      routed = null; // .txt 的 CSV 分支要求表头；不满足即视为未命中，交回 Markdown 行式解析
+      txtReason = '两列/CSV 解析失败（' + e.message + '）';
     }
     if (routed && routed.questions.length) return routed;
-    const md = await QB.MdImporter.parse({ text: trimmed, fileName: '粘贴.md' });
+    if (!txtReason && routed) {
+      // 解析器接下了内容却没产出题目：它给出的首条原因同样是「为什么没导入」的证据
+      const why = (routed.errors || []).filter(Boolean)[0] || (routed.warnings || []).filter(Boolean)[0] || '';
+      if (why) txtReason = '两列/CSV 解析未产出题目（' + why + '）';
+    }
+    let md;
+    try {
+      md = await QB.MdImporter.parse({ text: trimmed, fileName: '粘贴.md' });
+    } catch (e) {
+      if (!txtReason) throw e;
+      const err = new Error('粘贴文本未能解析：' + txtReason + '；Markdown 回退也失败（' + e.message + '）');
+      err.cause = e;
+      throw err;
+    }
     const validated = QB.Adapters.validateQuestions(md.questions || []);
+    const questions = md.questions || [];
+    const errors = (validated.errors || []).slice();
+    // Markdown 解析成功但 0 题时，把 .txt 分支的真实原因带回调用方（showInlineFailure 直接展示）
+    if (!questions.length && txtReason && !errors.length) {
+      errors.push('粘贴文本未能解析：' + txtReason + '；Markdown 也未识别出题目');
+    }
     return {
-      questions: md.questions || [],
+      questions: questions,
       warnings: (md.warnings || []).concat(validated.warnings || []),
-      errors: validated.errors || [],
+      errors: errors,
       format: md.format || 'markdown',
       stats: validated.stats,
       meta: null
@@ -392,6 +425,7 @@
   function importTextFlow(bank, returnFocusTo) {
     if (!bank) { UI.toast('请先创建一个题库', 'err'); return null; }
     return new Promise((resolve) => {
+      let byButton = false;
       UI.openModal(
         '<h3>粘贴文本导入</h3>' +
         '<div class="li-meta">支持 JSON（标准结构/数组）、两列纯文本（Quizlet 的 term/definition，Tab/逗号/分号分隔均可），' +
@@ -400,7 +434,7 @@
         '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-cancel">取消</button>' +
         '<button class="btn" data-action="modal-ok">解析预览</button></div>',
         async (modal) => {
-          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { UI.closeModal(); resolve(null); };
+          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { byButton = true; UI.closeModal(); resolve(null); };
           modal.querySelector('[data-action="modal-ok"]').onclick = async () => {
             const text = modal.querySelector('#paste-area').value;
             let parsed;
@@ -413,8 +447,10 @@
             // 0 题：保留弹窗与已粘贴文本，就地显示拒绝原因（D2），不只提示「未解析出任何题目」
             if (!(parsed.questions || []).length) {
               showInlineFailure(modal, parsed);
+              await releaseImportAssets(parsed);
               return;
             }
+            byButton = true;
             UI.closeModal();
             resolve(await commitImport(bank, {
               questions: parsed.questions,
@@ -424,11 +460,13 @@
               errors: parsed.errors || [],
               format: '粘贴·' + (parsed.format || 'text'),
               stats: parsed.stats,
-              meta: parsed.meta || null
-            }, QB.Source.makeSource(QB.Source.KINDS.PASTE, { uri: '剪贴板' }), returnFocusTo));
+              meta: parsed.meta || null,
+              // P1-12：粘贴入口重建结果对象要带上资产追踪，否则回收会漏
+              assetIds: parsed.assetIds || []            }, QB.Source.makeSource(QB.Source.KINDS.PASTE, { uri: '剪贴板' }), returnFocusTo));
           };
         },
-        undefined,
+        // M-07：Esc 关闭也必须 settle（按钮关闭时 byButton=true，不再重复 resolve）
+        () => { if (!byButton) resolve(null); },
         returnFocusTo
       );
     });
@@ -442,6 +480,7 @@
       return null;
     }
     return new Promise((resolve) => {
+      let byButton = false;
       UI.openModal(
         '<h3>从网络地址导入</h3>' +
         '<div class="li-meta">输入题目文件的 http(s) 直链（json / csv / tsv / txt(Quizlet) / md / xlsx / docx / qbk / apkg）。' +
@@ -451,7 +490,7 @@
         '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-cancel">取消</button>' +
         '<button class="btn" data-action="modal-ok">拉取并预览</button></div>',
         (modal) => {
-          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { UI.closeModal(); resolve(null); };
+          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { byButton = true; UI.closeModal(); resolve(null); };
           modal.querySelector('[data-action="modal-ok"]').onclick = async () => {
             const url = modal.querySelector('#url-area').value;
             const checked = QB.Source.validateUrl(url);
@@ -485,13 +524,16 @@
             if (!result.questions.length) {
               btn.disabled = false; btn.textContent = '拉取并预览';
               showInlineFailure(modal, result);
+              await releaseImportAssets(result);
               return;
             }
+            byButton = true;
             UI.closeModal();
             resolve(await commitImport(bank, result, source, returnFocusTo));
           };
         },
-        undefined,
+        // M-07：Esc 关闭也必须 settle（按钮关闭时 byButton=true，不再重复 resolve）
+        () => { if (!byButton) resolve(null); },
         returnFocusTo
       );
     });

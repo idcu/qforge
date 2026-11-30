@@ -1,11 +1,11 @@
 /* xlsx.js —— 零依赖真 .xlsx 读写（OOXML 最小子集 + Zip 打包）。
- * build(table, sheetName) 生成 ArrayBuffer；readRows(arrayBuffer) 合并全部工作表为二维表。
- * 依赖同目录 zip.js、xml-lite.js。借鉴 qforge/js/modules/office-writer.js + importers/xlsx-importer.js。 */
+ * 本仓库只使用写入半区：build(table, sheetName) → ArrayBuffer。
+ * 读取实现见同包 core.js / xlsx-core.mjs（本文件不再保留第二份读取副本）。借鉴 qforge/js/modules/office-writer.js + importers/xlsx-importer.js。 */
 (function (global) {
   'use strict';
   const Zip = global.Zip;
   const XmlLite = global.XmlLite;
-  const decodeUtf8 = Zip.decodeUtf8, zipBuild = Zip.build, zipReadEntries = Zip.readEntries;
+  const zipBuild = Zip.build;
   function xmlEscape(s){ return String(s==null?"":s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m])); }
 
 /* ---- XLSX 构建（inlineStr，单工作簿；结构对齐最小 OOXML，Excel/WPS 可开） ---- */
@@ -45,88 +45,5 @@ function buildXlsx(table, sheetName){
   return zipBuild(entries);
 }
 
-/* ---- XLSX 读取：全部工作表 → 二维字符串表（含共享字符串/inlineStr/数字） ---- */
-function xlsxColToIndex(ref){
-  const m=String(ref||'').match(/^([A-Z]+)/i); if(!m) return 0;
-  let n=0; const s=m[1].toUpperCase();
-  for(let i=0;i<s.length;i++) n=n*26+(s.charCodeAt(i)-64);
-  return n-1;
-}
-/* ---- 读取上限：防止超大表格占用内存（测试可传入更小的 opt） ---- */
-const XLSX_LIMITS={maxRows:50000,maxCols:1000,maxSheets:50};
-function xlsxSheetToRows(xmlText,shared,opt){
-  const L=Object.assign({},XLSX_LIMITS,opt||{});
-  const doc=XmlLite.parse(xmlText);
-  const rowsEls=doc.getElementsByTagName('row'); const rows=[];
-  if(rowsEls.length>L.maxRows) throw new Error('表格行数超过上限 '+L.maxRows+' 行，请拆分后导入');
-  for(let i=0;i<rowsEls.length;i++){
-    const cells=rowsEls[i].getElementsByTagName('c'); const row=[];
-    if(cells.length>L.maxCols) throw new Error('表格列数超过上限 '+L.maxCols+' 列，请精简后导入');
-    for(let j=0;j<cells.length;j++){
-      const c=cells[j];
-      const idx=c.getAttribute('r')?xlsxColToIndex(c.getAttribute('r')):row.length;
-      const t=c.getAttribute('t'); let value='';
-      if(t==='inlineStr'){
-        const ts=c.getElementsByTagName('t'); for(let k=0;k<ts.length;k++) value+=ts[k].textContent;
-      }else{
-        const vs=c.getElementsByTagName('v'); const raw=vs.length?vs[0].textContent:'';
-        value=(t==='s')?(shared[parseInt(raw,10)]||''):raw;
-      }
-      row[idx]=value;
-    }
-    for(let k=0;k<row.length;k++) if(row[k]===undefined) row[k]='';
-    rows.push(row);
-  }
-  return rows;
-}
-async function xlsxReadRows(arrayBuffer,opt){
-  const L=Object.assign({},XLSX_LIMITS,opt||{});
-  const entries=await zipReadEntries(arrayBuffer,opt);
-  let shared=[];
-  if(entries['xl/sharedStrings.xml']){
-    const doc=XmlLite.parse(decodeUtf8(entries['xl/sharedStrings.xml']));
-    const sis=doc.getElementsByTagName('si');
-    shared=sis.map(si=>{ const ts=si.getElementsByTagName('t'); let s=''; for(let i=0;i<ts.length;i++) s+=ts[i].textContent; return s; });
-  }
-  // 按 workbook.xml + rels 顺序枚举工作表；缺清单时退回约定 sheet1
-  const sheets=[];
-  if(entries['xl/workbook.xml']&&entries['xl/_rels/workbook.xml.rels']){
-    const relDoc=XmlLite.parse(decodeUtf8(entries['xl/_rels/workbook.xml.rels']));
-    const relMap={};
-    relDoc.getElementsByTagName('Relationship').forEach(r=>{
-      let t=(r.getAttribute('Target')||'').replace(/^\//,''); t=t.indexOf('xl/')===0?t:'xl/'+t;
-      relMap[r.getAttribute('Id')]=t;
-    });
-    const wbDoc=XmlLite.parse(decodeUtf8(entries['xl/workbook.xml']));
-    wbDoc.getElementsByTagName('sheet').forEach((s,i)=>{
-      const rid=s.getAttribute('r:id')||s.getAttribute('id');
-      const path=(rid&&relMap[rid])?relMap[rid]:('xl/worksheets/sheet'+(i+1)+'.xml');
-      if(entries[path]) sheets.push(path);
-    });
-  }else if(entries['xl/worksheets/sheet1.xml']) sheets.push('xl/worksheets/sheet1.xml');
-  if(!sheets.length) throw new Error('XLSX 中未找到工作表');
-  if(sheets.length>L.maxSheets) throw new Error('工作表数量超过上限 '+L.maxSheets+' 个，请拆分后导入');
-  const known=h=>['编号','对象类型','X','Y','图层','业务类型'].some(k=>h.includes(k));
-  const merged=[]; let used=0, skipped=0, first=null;
-  sheets.forEach(path=>{
-    let rows;
-    try{ rows=xlsxSheetToRows(decodeUtf8(entries[path]),shared,opt); }
-    catch(e){
-      /* 单表超限只跳过该表，避免整个工作簿因附表过大而失败；合并/全部超限仍抛错 */
-      if(opt&&opt.skipOversizedSheets&&/^表格行数超过上限 /.test(e.message)){ skipped++; return; }
-      throw e;
-    }
-    if(first===null) first=path;
-    if(!rows.length) return;
-    if(known(rows[0].map(x=>String(x||'').trim()))){ rows.forEach(r=>merged.push(r)); used++; }
-  });
-  if(merged.length>L.maxRows) throw new Error('合并后表格行数超过上限 '+L.maxRows+' 行，请拆分后导入');
-  if(!merged.length){
-    if(first===null) throw new Error('所有工作表行数均超过上限 '+L.maxRows+' 行，请拆分后导入');
-    xlsxSheetToRows(decodeUtf8(entries[first]),shared,opt).forEach(r=>merged.push(r));
-  }
-  if(skipped) Object.defineProperty(merged,'skippedSheets',{value:skipped,enumerable:false});
-  return merged;
-}
-  global.Xlsx = { build: buildXlsx, readRows: xlsxReadRows, colLetter: xlsxColLetter, LIMITS: XLSX_LIMITS };
+  global.Xlsx = { build: buildXlsx, colLetter: xlsxColLetter };
 })(typeof window !== 'undefined' ? window : globalThis);

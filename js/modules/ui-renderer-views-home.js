@@ -22,8 +22,12 @@
 
     html += '<div class="bank-list">';
     banks.forEach((b) => {
-      html += '<div class="bank-card' + (b.id === currentId ? ' is-active' : '') + '" data-action="bank-select" data-id="' + esc(b.id) + '">' +
-        '<h3>' + esc(b.name) + '</h3>' +
+      // L-04：整卡不是可点击的 div，而是「标题里的原生按钮 + 覆盖整卡的透明热区」
+      // —— 键盘 Tab 能落到题库名上，Enter/Space 走原生按钮行为（data-action 委托照旧），
+      // 且卡片内的次级按钮（进入/重命名/删除）不被 role=button 的嵌套交互语义吞掉。
+      html += '<div class="bank-card' + (b.id === currentId ? ' is-active' : '') + '" data-id="' + esc(b.id) + '">' +
+        '<h3><button type="button" class="bank-pick" data-action="bank-select" data-id="' + esc(b.id) + '">' +
+        esc(b.name) + '</button></h3>' +
         '<div class="bank-meta">' + (b.description ? esc(b.description) + '<br>' : '') +
         (b.category ? '分类：' + esc(b.category) + ' · ' : '') +
         '创建于 ' + esc(QB.Helpers.formatDate(b.createdAt)) + '</div>' +

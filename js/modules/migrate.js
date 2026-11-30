@@ -82,7 +82,7 @@
     if (fromVersion >= SCHEMA_VERSION && !force) return { fromVersion: fromVersion, version: SCHEMA_VERSION };
 
     const owner = 'mig-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-    if (!tryLock(owner)) {
+    if (!(await tryLock(owner))) {
       // 另一标签正在迁移：本次不写任何数据，交由持锁标签完成
       return { fromVersion: fromVersion, version: fromVersion, locked: true };
     }
@@ -101,7 +101,7 @@
         ? QB.Store.preflightMigration({ idbUsable: idbUsable })
         : null;
       if (preflight && !preflight.ok) {
-        releaseLock(owner);
+        await releaseLock(owner);
         // 预检只在「IDB 不可用（LS 是迁移目标）」时拦截；IDB 可用时迁移不写 LS 业务键，恒放行。
         const e = new Error('存储升级已跳过：IndexedDB 不可用，且 LocalStorage 空间不足以在本机完成升级（已用 ' +
           preflight.usedChars + ' / 上限 ' + preflight.budgetChars + ' 字符）。现有数据未改动。');
@@ -115,14 +115,14 @@
       if (QB.Loader) await QB.Loader.ensure('backup');
       const backup = QB.Backup;
       if (!backup || typeof backup.saveAutoBackup !== 'function') {
-        releaseLock(owner);
+        await releaseLock(owner);
         throw new Error('迁移已中止：备份模块不可用，无法生成迁移前自动备份');
       }
       let autoBackup;
       try {
         autoBackup = await backup.saveAutoBackup({ fromVersion: fromVersion, toVersion: SCHEMA_VERSION });
       } catch (backupErr) {
-        releaseLock(owner);
+        await releaseLock(owner);
         const e = new Error('迁移已中止：自动备份失败（' + (backupErr && backupErr.message || backupErr) + '）');
         e.cause = backupErr;
         throw e;
@@ -139,7 +139,7 @@
       if (idbUsable && QB.Storage.mode === 'idb') {
         try { await QB.Storage.ensureAll(); }
         catch (e) {
-          releaseLock(owner);
+          await releaseLock(owner);
           const err = new Error('迁移已中止：全量水合失败（' + ((e && e.message) || e) + '）');
           err.cause = e;
           throw err;
@@ -176,7 +176,7 @@
         QB.Storage.setSync(QB.KEYS.metaSchema, SCHEMA_VERSION);
         QB.Storage.remove(QB.KEYS.metaMigrationPending);
         try { await backup.markAutoBackupDone(); } catch (_) { /* 进度标记失败不影响迁移结果 */ }
-        releaseLock(owner);
+        await releaseLock(owner);
         return result;
       } catch (e) {
         // 目标为 IDB：LS 业务数据未被迁移改写，丢弃内存缓冲即可回到迁移前视图；
@@ -185,7 +185,7 @@
           if (buffer) QB.Storage.endMigrationBuffer(buffer, false);
           else restoreAll(snap);
         } catch (rollbackErr) { e.rollbackError = rollbackErr; }
-        try { releaseLock(owner); } catch (_) { /* ignore */ }
+        try { await releaseLock(owner); } catch (_) { /* ignore */ }
         throw e;
       }
     } finally {
@@ -204,3 +204,4 @@
     QB.Storage.registerMigrationRunner(function () { return QB.Migration.run(); });
   }
 })(typeof window !== 'undefined' ? window : globalThis);
+

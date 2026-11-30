@@ -237,6 +237,7 @@ body {
 /* ===== 题库列表 ===== */
 .bank-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .bank-card {
+  position: relative; /* 承载 .bank-pick 的整卡热区覆盖层 */
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -248,8 +249,29 @@ body {
 .bank-card:hover { border-color: var(--primary); transform: translateY(-1px); }
 .bank-card.is-active { border-color: var(--primary); background: var(--primary-weak); }
 .bank-card h3 { margin: 0 0 6px; font-size: 16px; }
+/* 题库名即主操作按钮：外观与标题一致，::after 覆盖整卡补齐鼠标热区（键盘焦点环也画在整卡上） */
+.bank-card .bank-pick {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bank-card .bank-pick::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+}
+.bank-card .bank-pick:focus-visible { outline: none; }
+.bank-card .bank-pick:focus-visible::after { outline: 2px solid var(--primary); outline-offset: 2px; }
 .bank-card .bank-meta { color: var(--text-muted); font-size: 13px; }
-.bank-card .bank-actions { margin-top: 10px; display: flex; gap: 8px; }
+.bank-card .bank-actions { position: relative; z-index: 1; margin-top: 10px; display: flex; gap: 8px; }
 
 /* ===== 菜单网格 ===== */
 .menu-grid {
@@ -640,9 +662,12 @@ body {
 }
 .qe-row .li-head { gap: 8px; }
 .btn-danger-text { color: var(--danger); }
+/* 标签胶囊：唯一生效定义（L-08 —— 列表页曾再定义一份把品牌色静默覆盖掉）。
+   .tag-soft 是显式的次要变体；列表页标签用它，别再复制一份 .tag-chip。 */
 .tag-chip {
   display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px;
   background: var(--brand-soft); color: var(--brand-text); margin-right: 6px;
+  border: 1px solid var(--border);
 }
 .tag-chip.tag-soft { background: var(--surface-muted); color: var(--text-muted); }
 .diff-badge { color: var(--warning-text); font-size: 12px; letter-spacing: 1px; }
@@ -734,7 +759,6 @@ body {
 .pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 14px 0 4px; }
 .pager-meta { text-align: center; margin: 10px 0 2px; }
 .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.tag-chip { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--surface-muted); color: var(--text-muted); border: 1px solid var(--border); }
 
 /* ===== 存储占用条 ===== */
 .storage-health { margin-top: 16px; }

@@ -31,19 +31,23 @@
     return '';
   }
 
-  /** 难度归一化：数字 1-5；中文 易/较易/中/较难/难；缺省 0（未设置） */
+  /**
+   * 难度归一化：数字 1-5（越界钳制）；中文 易/较易/中/较难/难；缺省 0（未设置）。
+   * L-17：数字只在「整串就是一个数（可带 级/档/星）」时采信，中文分支不再把数字当档位——
+   * 否则「第10档」会因为 /1/ 命中被读成 1；「易」也只认整串，避免「交易」「不易」被当成 2。
+   */
   function normalizeDifficulty(v) {
     if (v === undefined || v === null || v === '') return 0;
-    const n = parseInt(v, 10);
-    if (!isNaN(n)) return Math.max(0, Math.min(5, n));
     const s = String(v).trim();
-    if (/很易|极易|非常容易|1/.test(s)) return 1;
-    if (/较易|容易|简单|偏易|2/.test(s)) return 2;
-    if (/中等|一般|普通|3/.test(s)) return 3;
-    if (/较难|困难|偏难|4/.test(s)) return 4;
-    if (/很难|极难|非常难|5/.test(s)) return 5;
+    const num = s.match(/^(\d+)\s*[级档星]?$/);
+    if (num) return Math.max(0, Math.min(5, parseInt(num[1], 10)));
+    if (/很易|极易|非常容易/.test(s)) return 1;
+    if (/较易|容易|简单|偏易/.test(s)) return 2;
+    if (/中等|一般|普通/.test(s)) return 3;
+    if (/较难|困难|偏难/.test(s)) return 4;
+    if (/很难|极难|非常难/.test(s)) return 5;
     if (/^难$/.test(s)) return 4;
-    if (/易|简单/.test(s)) return 2;
+    if (/^易$/.test(s)) return 2;
     return 0;
   }
 

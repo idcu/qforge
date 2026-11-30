@@ -372,6 +372,46 @@ section('结果页：未作答与待自评分开计数（回归）');
   ok(mhtml.indexOf('得分 10/10') >= 0, '材料小问显示得分/满分');
 }
 
+section('P0-06：结果页 meta.title 必须转义（H-09）');
+{
+  const evilTitle = '<img src=x onerror="alert(1)"><b>粗</b>';
+  const html = UI.renderResult({
+    questions: [],
+    results: [],
+    getScore: () => ({ score: 0, correct: 0, wrong: 0, partial: 0, pending: 0, unanswered: 0, pendingSelfAssess: 0, accuracy: 0 }),
+    breakdown: () => ({ byType: {}, byCategory: [], byDifficulty: [] })
+  }, { name: 'B' }, { title: evilTitle });
+  ok(html.indexOf('<img src=x') < 0, '原始 <img 标签未进入结果页 HTML');
+  ok(html.indexOf('onerror="alert(1)"') < 0, '事件属性未被注入');
+  ok(html.indexOf('&lt;img src=x') >= 0, '标题以转义形式呈现（&lt;img src=x）');
+  ok(html.indexOf('<b>粗</b>') < 0, '标题里的 <b> 同样被转义');
+}
+
+section('L-02：紧凑列表截断先于转义（实体不被切坏）');
+{
+  const VB = window.QB.UIRendererViewBase;
+  const raw = 'x'.repeat(59) + '&y';
+  eq(typeof VB.plainCut, 'function', 'plainCut 由 view-base 导出（同层结果域取用）');
+  eq(VB.plainCut('A&B', 2), 'A&amp;', '按原文字数截断：& 输出完整实体');
+  eq(VB.plainCut(raw, 60), 'x'.repeat(59) + '&amp;', '第 60 字恰好是 & 时不留半个实体');
+  ok(!/&amp(?![;\s<])/.test(VB.plainCut(raw, 60)), '截断结果里没有残缺实体（&amp 后必为 ;）');
+  eq(VB.plainCut('x^{2}yz', 2), 'x2', '富文本记号不计入截断字数（先 toPlain 再按原文字数截）');
+
+  // 结果页两处截断（小问题干 60 字、共享材料 120 字）实测走 plainCut
+  const longChild = { type: 'single', question: raw, options: [{ letter: 'A', text: 'a' }], answer: 'A' };
+  const longMaterial = 'y'.repeat(119) + '&z';
+  const mq = { type: 'material', material: longMaterial, question: '引导语', children: [longChild] };
+  const html = UI.renderResult({
+    questions: [mq],
+    results: [{ isCorrect: true, correctAnswer: 'A', userAnswer: 'A',
+      children: [{ isCorrect: true, correctAnswer: 'A', userAnswer: 'A', score: 10, earned: 10 }] }],
+    getScore: () => ({ score: 10, correct: 1, wrong: 0, partial: 0, pending: 0, unanswered: 0, pendingSelfAssess: 0, accuracy: 100 }),
+    breakdown: () => ({ byType: {}, byCategory: [], byDifficulty: [] })
+  }, { name: 'B' }, {});
+  ok(html.indexOf('x'.repeat(59) + '&amp;') >= 0, '小问题干 60 字截断后实体完整');
+  ok(html.indexOf('y'.repeat(119) + '&amp;') >= 0, '共享材料 120 字截断后实体完整');
+}
+
 section('列表：材料题答案预览（错题/收藏/搜索共用）');
 {
   const mq = {

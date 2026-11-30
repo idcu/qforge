@@ -31,6 +31,31 @@
     return s;
   };
 
+  /**
+   * 关键词归一（搜索唯一口径）：与 `QB.searchText` 完全同规则——全角→半角、忽略大小写、去空白、
+   * **保留标点**。保留标点才能命中 `HTTP/2`、`C++`、`g++` 这类含符号的术语。
+   */
+  QB.searchKey = function searchKey(input) {
+    return QB.normalizeAnswer(input, { stripPunctuation: false });
+  };
+
+  /**
+   * 检索用归一文本（搜索唯一口径）：题干 + 选项 + 答案/填空/参考答案 + 解析 + 材料 + 分类 + 标签，
+   * 材料题递归子问题。判分与去重基于原始文本，这里只做归一后的拼接。
+   * 搜索页与仓储层关键词筛选共用本实现，避免「一处搜得到、另一处搜不到」。
+   */
+  QB.searchText = function searchText(q) {
+    if (!q) return '';
+    const parts = [
+      q.question, q.analysis, q.category, (q.tags || []).join(' '),
+      q.answer, q.reference_answer, q.material,
+      (q.options || []).map((o) => (o.letter || '') + ' ' + (o.text || '')).join(' '),
+      (q.blanks || []).map((b) => b.answer || b).join(' ')
+    ];
+    (q.children || []).forEach((c) => parts.push(QB.searchText(c)));
+    return QB.normalizeAnswer(parts.filter(Boolean).join(' '));
+  };
+
   const TRUE_WORDS = ['正确', '对', '√', 'v', '是', 't', 'true', 'y', 'yes', '1'];
   const FALSE_WORDS = ['错误', '错', '×', 'x', '否', 'f', 'false', 'n', 'no', '0'];
 

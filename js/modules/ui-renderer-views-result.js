@@ -8,6 +8,8 @@
   const V = QB.UIRendererViewBase;
   const esc = V.esc;
   const plain = V.plain;
+  // L-02：要截断的纯文本一律先按原文字数截断再转义（V.plain(...).slice(n) 会切坏 HTML 实体）
+  const plainCut = V.plainCut;
 
   /* ---------------- 结果 ---------------- */
 
@@ -34,7 +36,8 @@
     const partialBox = score.partial > 0
       ? '<div class="stat-box"><div class="st-num">' + score.partial + '</div><div class="st-label">半对</div></div>'
       : '';
-    let html = '<div class="card"><h3 class="card-title">' + (meta.title || '本次结果') + '</h3>' +
+    // H-09：meta.title 来自题库分类/导入数据，必须转义后再拼 HTML（此前是裸插值）
+    let html = '<div class="card"><h3 class="card-title">' + esc(meta.title || '本次结果') + '</h3>' +
       '<div class="stat-grid">' +
       '<div class="stat-box"><div class="st-num">' + score.score + '</div><div class="st-label">得分' + (score.pending > 0 ? '（不含未判定）' : '') + '</div></div>' +
       '<div class="stat-box"><div class="st-num">' + score.correct + '</div><div class="st-label">正确</div></div>' +
@@ -88,7 +91,7 @@
           const selfBtns = (cv.isCorrect === null || cv.isCorrect === undefined) && cq.type === 'essay'
             ? resultSelfButtons(i, j) : '';
           return '<div class="li-meta">（' + (j + 1) + '）' + cm + ' ' + esc(QB.typeBadge(cq.type)) +
-            ' ' + plain(cq.question).slice(0, 60) +
+            ' ' + plainCut(cq.question, 60) +
             '　正确答案：' + plain(cv.correctAnswer) +
             (cv.score ? '　得分 ' + (cv.earned || 0) + '/' + cv.score : '') + '</div>' + selfBtns;
         }).join('');
@@ -97,7 +100,7 @@
         '<span class="type-badge">' + esc(QB.typeBadge(q.type)) + '</span>' +
         '<span class="li-title">' + (i + 1) + '. ' + plain(q.question) + '</span>' +
         '<span class="li-meta">' + mark + '</span></div>' +
-        (q.type === 'material' ? '<div class="li-meta">共享材料：' + plain(q.material).slice(0, 120) + '</div>' : '') +
+        (q.type === 'material' ? '<div class="li-meta">共享材料：' + plainCut(q.material, 120) + '</div>' : '') +
         childDetail +
         (q.type !== 'material' ? '<div class="li-meta">正确答案：' + plain(r ? r.correctAnswer : '') +
         '　你的答案：' + esc(r ? String(r.userAnswer || '（未作答）') : '（未作答）') + '</div>' : '') +

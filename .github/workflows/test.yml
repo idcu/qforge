@@ -103,6 +103,13 @@ jobs:
       # 覆盖率由 scripts/check-ci-coverage.mjs 静态断言。
       - name: 全量逻辑层测试（${{ matrix.node-version }} / ${{ matrix.tz }}）
         run: node scripts/test-all.mjs
+      # P0-03c：CI 至少跑一次 docs-check 的 **live** 模式（不只是 --static）。
+      # --static 不 spawn 套件、不跑 bench，计数只跟基线比；live 会真的重跑全部套件与性能门禁，
+      # 因此能抓到「基线被写错/被 --write 顺手对齐」这类只在 static 下看不出来的问题。
+      # 限一格（Node 24 · Asia-Shanghai）跑，避免矩阵重复放大时长。
+      - name: 文档/计数 live 核对（Node 24 · Asia-Shanghai）
+        if: matrix.node-version == '24' && matrix.tz == 'Asia/Shanghai'
+        run: node scripts/docs-check.mjs
       - name: 性能门禁（Node 24/26 · Asia-Shanghai）
         if: (matrix.node-version == '24' || matrix.node-version == '26') && matrix.tz == 'Asia/Shanghai'
         run: node --expose-gc scripts/bench.mjs --assert

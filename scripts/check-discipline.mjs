@@ -43,23 +43,77 @@ const workflows = list('.github/workflows').filter((f) => /\.ya?ml$/.test(f)).ma
    理由必须写清"为什么结构上不成立"，不写或写得太短（<10 字）仍按缺口算。
 
    两种声明必须分开：
-     - 不适用（na）  ：结构上不成立，无到期日，永远排除在分母外；
+     - 不适用（na）  ：结构上不成立，无到期日，永远排除在分母外；**必须写成 {reason, na: true}**，
+                       且总数有上限（见 MAX_NA）——否则"不适用"会变成随手的万能挡箭牌；
      - 临时跳过（skip）：现在欠账、约定了到期日（expires）。到期即变红——
-       否则"先挂豁免、以后再说"会变成永久豁免。 */
-const exemptions = (() => {
-  try {
-    const raw = JSON.parse(read('docs/discipline-exemptions.json'));
-    const out = {};
-    for (const [k, v] of Object.entries(raw.exemptions || {})) {
-      if (typeof v === 'string') {
-        if (v.trim().length >= 10) out[k] = { reason: v.trim(), expires: '' };
-      } else if (v && typeof v.reason === 'string' && v.reason.trim().length >= 10) {
-        out[k] = { reason: v.reason.trim(), expires: String(v.expires || '') };
+       否则"先挂豁免、以后再说"会变成永久豁免；**缺 expires 直接判红**（P0-03b）。
+
+   P0-03b：旧的「纯字符串」写法（只有 reason、没有到期日）已停用——它同时满足
+   "永久生效"和"看起来像已经处理过"两个坏性质。字符串豁免一律判红，必须改成上述两种对象写法。 */
+const MAX_NA = 3;
+/** 校验豁免台账：返回 {out, problems}。抽成函数以便 --selftest 直接构造负例。 */
+function validateExemptions(raw) {
+  const out = {};
+  const problems = [];
+  for (const [k, v] of Object.entries((raw && raw.exemptions) || {})) {
+    if (typeof v === 'string') {
+      problems.push('豁免 ' + k + '：字符串写法已停用，请改成 {reason, na: true} 或 {reason, expires}');
+    } else if (v && typeof v.reason === 'string' && v.reason.trim().length >= 10) {
+      if (v.na === true) {
+        out[k] = { reason: v.reason.trim(), expires: '', na: true };
+      } else if (!v.expires) {
+        problems.push('豁免 ' + k + '：缺 expires（临时跳过必须写到 90 天内）');
+      } else if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v.expires))) {
+        problems.push('豁免 ' + k + '：expires 格式错误（' + v.expires + '）');
+      } else {
+        out[k] = { reason: v.reason.trim(), expires: String(v.expires) };
       }
+    } else {
+      problems.push('豁免 ' + k + '：理由缺失或不足 10 字');
     }
-    return out;
-  } catch { return {}; }
-})();
+  }
+  const naCount = Object.keys(out).filter((k) => out[k].na).length;
+  if (naCount > MAX_NA) {
+    problems.push('na 豁免 ' + naCount + ' 条，超过上限 ' + MAX_NA + '（不适用不等于可以随便挂）');
+  }
+  return { out, problems };
+}
+
+const __ex = validateExemptions((() => {
+  try { return JSON.parse(read('docs/discipline-exemptions.json')); } catch { return { exemptions: {} }; }
+})());
+const exemptions = __ex.out;
+const exemptionProblems = __ex.problems;
+
+if (process.argv.includes('--selftest')) {
+  const cases = [
+    ['字符串豁免（无到期日）→ 红', { exemptions: { 5: '这段理由写得足够长但永不生效' } }, true],
+    ['缺 expires 的对象豁免 → 红', { exemptions: { 5: { reason: '这段理由写得足够长了' } } }, true],
+    ['expires 格式错 → 红', { exemptions: { 5: { reason: '这段理由写得足够长了', expires: '2026/12/31' } } }, true],
+    ['理由不足 10 字 → 红', { exemptions: { 5: { reason: '短', na: true } } }, true],
+    ['na 超过上限 → 红', {
+      exemptions: { 1: { reason: '理由足够长的一段说明文字', na: true }, 2: { reason: '理由足够长的一段说明文字', na: true },
+        3: { reason: '理由足够长的一段说明文字', na: true }, 4: { reason: '理由足够长的一段说明文字', na: true } }
+    }, true],
+    ['合法 skip / na → 不红', {
+      exemptions: { 1: { reason: '理由足够长的一段说明文字', expires: '2027-01-31' }, 2: { reason: '理由足够长的一段说明文字', na: true } }
+    }, false]
+  ];
+  let ok = true;
+  cases.forEach(([name, input, wantRed]) => {
+    const hit = validateExemptions(input).problems.length > 0;
+    console.log('[selftest] ' + name + ' → ' + (hit ? '已拦截' : '未拦截')
+      + (hit === wantRed ? '' : '（与预期相反，门禁失效）'));
+    if (hit !== wantRed) ok = false;
+  });
+  console.log('[selftest] 用例数 ' + cases.length + '，' + (ok ? '全部符合预期 ✅' : '存在判据失效 ❌'));
+  process.exit(ok ? 0 : 1);
+}
+if (exemptionProblems.length) {
+  exemptionProblems.forEach((p) => console.error('  ✗ ' + p));
+  console.error('方法论豁免台账不合格（docs/discipline-exemptions.json）：' + exemptionProblems.length + ' 条');
+  process.exit(1);
+}
 
 const todayStr = new Date().toISOString().slice(0, 10);
 const checks = [];

@@ -1094,6 +1094,41 @@ section('api 适配器：429 限流诚实抛出');
   await rlSrv.close();
 }
 
+section('P1-05 非 JSON 响应：可读错误（状态码 + 内容类型），不把 null 当数据');
+{
+  const ctx = await createHarness(path.resolve(__dirname, '..'));
+  const { QB } = ctx;
+  QB.CONFIG.DATA_BACKEND = 'api';
+  QB.CONFIG.API_BASE_URL = 'http://127.0.0.1:1';
+  QB.DB.init();
+  const cases = [
+    { label: '200 + HTML 错误页', status: 200, ctype: 'text/html', body: '<html><body><h1>登录后继续</h1></body></html>' },
+    { label: '200 + 空响应体', status: 200, ctype: 'application/json', body: '' },
+    { label: '502 + HTML（反代错误页）', status: 502, ctype: 'text/html', body: '<html><center>502 Bad Gateway</center></html>' }
+  ];
+  for (const c of cases) {
+    QB.ApiAdapter.useFetch(async () => new Response(c.body, { status: c.status, headers: { 'content-type': c.ctype } }));
+    let err = null;
+    try { await QB.DB.banks.list(); } catch (e) { err = e; }
+    ok(!!err, c.label + '：抛出错误（不再把 null 交给调用方）');
+    ok(err && !(err instanceof TypeError), c.label + '：不是 TypeError');
+    eq(err && err.code, 'NON_JSON_RESPONSE', c.label + '：错误码 NON_JSON_RESPONSE');
+    eq(err && err.status, c.status, c.label + '：错误带 HTTP 状态码');
+    ok(err && String(err.message).indexOf(String(c.status)) >= 0, c.label + '：文案含状态码');
+    ok(err && String(err.message).indexOf(c.ctype) >= 0, c.label + '：文案含内容类型');
+    ok(err && err.payload === null, c.label + '：不把 HTML 当载荷');
+  }
+  // 语义不变：正常 JSON 仍可解析；204 空响应仍返回 null（不误报非 JSON）
+  QB.ApiAdapter.useFetch(async () => new Response(JSON.stringify({ items: [], total: 0 }),
+    { status: 200, headers: { 'content-type': 'application/json' } }));
+  eq((await QB.DB.banks.list()).length, 0, '正常 JSON 响应仍可解析');
+  QB.ApiAdapter.useFetch(async () => new Response(null, { status: 204 }));
+  let threw204 = null;
+  try { await QB.ApiAdapter.banks.remove('none'); } catch (e) { threw204 = e; }
+  ok(threw204 === null, '204 空响应仍按 null 处理（不误报非 JSON）');
+  QB.ApiAdapter.useFetch(globalThis.fetch);
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

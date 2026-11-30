@@ -160,6 +160,7 @@
       (!allowedIds || allowedIds.indexOf(f.id) >= 0) &&
       (!f.kinds || (kindId && f.kinds.indexOf(kindId) >= 0)));
     return new Promise((resolve) => {
+      let byButton = false;
       const radios = formats.map((f) =>
         '<div class="checkbox-row"><input type="radio" id="exp-fmt-' + f.id + '" name="exp-fmt" value="' + f.id + '"' + (f.id === 'json' ? ' checked' : '') + '>' +
         '<label for="exp-fmt-' + f.id + '">' + QB.escapeHtml(f.label) + '</label></div>').join('');
@@ -169,14 +170,16 @@
         '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-cancel">取消</button>' +
         '<button class="btn" data-action="modal-ok">导出</button></div>',
         (modal) => {
-          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { QB.UIPort.closeModal(); resolve(null); };
+          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { byButton = true; QB.UIPort.closeModal(); resolve(null); };
           modal.querySelector('[data-action="modal-ok"]').onclick = () => {
             const id = modal.querySelector('input[name="exp-fmt"]:checked').value;
+            byButton = true;
             QB.UIPort.closeModal();
             resolve(id);
           };
         },
-        undefined,
+        // M-07：Esc 关闭也必须 settle（按钮关闭时 byButton=true，不再重复 resolve）
+        () => { if (!byButton) resolve(null); },
         returnFocusTo
       );
     });
@@ -237,6 +240,7 @@
   function askPackageInfo(bank, count, returnFocusTo, mode) {
     const share = mode === 'share';
     return new Promise((resolve) => {
+      let byButton = false;
       QB.UIPort.openModal(
         '<h3>' + (share ? '分享题包 · ' : '导出分发题包 · ') + QB.escapeHtml(bank.name) + '</h3>' +
         '<p class="li-meta">' + (share
@@ -257,12 +261,13 @@
             author: (modal.querySelector('#pkg-author').value || '').trim(),
             description: (modal.querySelector('#pkg-desc').value || '').trim()
           });
-          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { QB.UIPort.closeModal(); resolve(null); };
+          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { byButton = true; QB.UIPort.closeModal(); resolve(null); };
           const preview = modal.querySelector('[data-action="pkg-preview"]');
-          if (preview) preview.onclick = () => { QB.UIPort.closeModal(); resolve({ preview: true }); };
-          modal.querySelector('[data-action="modal-ok"]').onclick = () => { QB.UIPort.closeModal(); resolve(readInfo()); };
+          if (preview) preview.onclick = () => { byButton = true; QB.UIPort.closeModal(); resolve({ preview: true }); };
+          modal.querySelector('[data-action="modal-ok"]').onclick = () => { byButton = true; QB.UIPort.closeModal(); resolve(readInfo()); };
         },
-        undefined,
+        // M-07：Esc 关闭也必须 settle（按钮关闭时 byButton=true，不再重复 resolve）
+        () => { if (!byButton) resolve(null); },
         returnFocusTo
       );
     });
@@ -287,6 +292,9 @@
       QB.UIPort.toast('浏览器拦截了新窗口，请允许本站弹窗后重试', 'err');
       return false;
     }
+    // L-20：新窗口不得反向操作本页。不用 window.open(url,'_blank','noopener')——那会让返回值为 null，
+    // 与「被拦截」不可区分；先拿到窗口句柄再切断 opener，既保留拦截检测又能隔离。
+    try { win.opener = null; } catch (_) { /* 少数环境为只读属性：切不断也不阻断预览 */ }
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     return true;
   }

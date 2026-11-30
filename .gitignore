@@ -13,9 +13,11 @@
 qforge-evaluation/
 
 # 真机门禁证据（scripts/e2e-browser.mjs、a11y-browser.mjs 生成，勿入库）
+# 可随时整目录删除（体积可达数百 MB）：Remove-Item .screenshots -Recurse -Force
 .screenshots/
 
 # 分析产物与临时脚本（本地保留，不入库）
+# 同上：可随时整目录删除（体积可达百余 MB）：Remove-Item .analysis -Recurse -Force
 2026-11-11/
 # 2026-11-13 轮的分析产物（审计报告、备份镜像、分批重建脚本）不入库；
 # 结论与可重建资产已归档到 docs/rounds/2026-11-13/。锚定根目录，避免误伤同名存档目录。
@@ -25,3 +27,6 @@ qforge-evaluation/
 # 2026-11-15 轮的改动备份与验证日志（回滚副本、verify.log）同口径不入库。
 /2026-11-15/
 .analysis/
+
+# 一次性验证脚本与日志（每张卡的负控/取证产物，跑完即删；本地资产不入库）
+/work/

@@ -214,11 +214,21 @@ section('无显著改善时保留默认（不写盘）');
   const revlog = [];
   simulate(revlog, QB.FSRS.DEFAULT_W, { seed: 202, cards: 300, maxReviews: 3 });
   const before = await O.getWeightsMeta();
+  const beforeW = await O.getActiveWeights();
   const r = await O.train(revlog);
+  const after = await O.getWeightsMeta();
+  const afterW = await O.getActiveWeights();
+  // H-08：以前是「if 拒绝 → 查原因；else → 查改善」二选一都算过，且从不比较权重。
+  // 现在两个分支都各自给出可失败的事实断言，并统一校验「拒绝 = 权重逐字节未变」。
   if (!r.ok) {
     ok(/0\.2%|改善/.test(r.reason), '无显著改善：给出保留默认的原因');
+    eq(JSON.stringify(after), JSON.stringify(before), '拒绝时权重元数据未变（确实没写盘）');
+    eq(JSON.stringify(afterW), JSON.stringify(beforeW), '拒绝时活动权重逐字节未变');
+    eq(JSON.stringify(afterW), JSON.stringify(QB.FSRS.DEFAULT_W), '拒绝时活动权重仍是默认值');
   } else {
     ok(r.improvement >= 0.002, '若采纳则改善确实达标');
+    ok(JSON.stringify(after) !== JSON.stringify(before), '采纳时权重元数据确实变化（写盘生效）');
+    ok(JSON.stringify(afterW) !== JSON.stringify(beforeW), '采纳时活动权重确实换成了新值');
   }
   clearOpt();
 }
@@ -527,6 +537,26 @@ section('增量重训（P1）：训练点记录 + shouldRetrain 增量触发 + �
   eq(seenMsg.iterations, O.WARM_ITERATIONS, 'trainAsync 透传热启动迭代数');
   eq(seenMsg.initWeights.length, 21, '门控基线仍为官方默认（21 维）');
   clearOpt();
+}
+
+section('P2-07（L-11）warmStarted 按值判定：数值相同就不是热启动');
+{
+  clearOpt();
+  const log = STRONG_LOG.map((e) => ({ t: e.t, h: e.h, r: e.r }));
+  const baselineBefore = QB.FSRS.DEFAULT_W.slice();
+  // 持久化读回来的权重是「新数组、相同数值」：此前用引用比较会误标成热启动
+  const r1 = QB.FSRSTrainCore.computeTrain(log, { startWeights: QB.FSRS.DEFAULT_W.slice(), iterations: 5 });
+  eq(r1.warmStarted, false, '起点数值等于官方默认（另一个数组）→ warmStarted=false');
+  const perturbed = QB.FSRS.DEFAULT_W.slice();
+  perturbed[0] = perturbed[0] + 0.1;
+  const r2 = QB.FSRSTrainCore.computeTrain(log, { startWeights: perturbed, iterations: 5 });
+  eq(r2.warmStarted, true, '起点数值不同 → warmStarted=true');
+  const r3 = QB.FSRSTrainCore.computeTrain(log, { startWeights: QB.FSRS.DEFAULT_W });
+  eq(r3.warmStarted, false, '起点就是基线数组本身 → warmStarted=false');
+  eq(QB.FSRSTrainCore.sameWeights([1, 2], [1, 2]), true, 'sameWeights：等值数组判同');
+  eq(QB.FSRSTrainCore.sameWeights([1, 2], [1, 2, 3]), false, 'sameWeights：长度不同判异');
+  eq(QB.FSRSTrainCore.sameWeights(null, [1]), false, 'sameWeights：非数组判异');
+  eq(JSON.stringify(QB.FSRS.DEFAULT_W), JSON.stringify(baselineBefore), '门控基线未被训练改动');
 }
 
 section('#9 权重保存串行化（并发 scope 不互相覆盖）');

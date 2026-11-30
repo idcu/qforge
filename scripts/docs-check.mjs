@@ -48,7 +48,13 @@ const suiteFiles = fs.readdirSync(__dirname)
   .sort();
 const runOrder = ['smoke-test.mjs', ...suiteFiles];
 
-/* ---------- 2. 首屏静态体积（始终实时，廉价） ---------- */
+/* ---------- 2. 首屏静态体积（始终实时，廉价） ----------
+ * 口径（P0-03a，H-02）：
+ *   ① gzip 前把 `\r\n` 归一为 `\n`——否则同一内容在 CRLF 工作区与 LF 检出上字节不同，
+ *      门禁结果取决于 `core.autocrlf` 而不是内容；
+ *   ② 逐文件 `gzip -9` 求和，并记录 Node / zlib 版本（写进基线、打进输出）；
+ *   ③ raw 与 gzip 都参与比对（raw 以前完全不校验）。
+ */
 function measureFirstScreen() {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
@@ -62,15 +68,38 @@ function measureFirstScreen() {
   let gzipBytes = 0;
   firstScreenFiles.forEach((f) => {
     const b = fs.readFileSync(path.join(ROOT, f));
-    rawBytes += b.length;
-    gzipBytes += zlib.gzipSync(b, { level: 9 }).length;
+    // 换行归一：只对文本文件做（png 等二进制经 utf8 往返会被改写，等于改口径）
+    const isText = /\.(html|js|css|json|webmanifest|svg|txt|md)$/i.test(f);
+    const normalized = isText ? Buffer.from(b.toString('utf8').replace(/\r\n/g, '\n'), 'utf8') : b;
+    rawBytes += normalized.length;
+    gzipBytes += zlib.gzipSync(normalized, { level: 9 }).length;
   });
   return {
     scripts: scripts.length,
     files: firstScreenFiles.length,
     rawKB: (rawBytes / 1024).toFixed(1),
-    gzipKB: (gzipBytes / 1024).toFixed(1)
+    gzipKB: (gzipBytes / 1024).toFixed(1),
+    measure: { newline: 'lf', gzipLevel: 9, node: process.version, zlib: process.versions.zlib }
   };
+}
+
+/** 基线 firstScreen 是否与实测一致（P0-03a：写进基线就必须被读、被比） */
+function firstScreenProblems(base, live) {
+  const out = [];
+  const b = base && base.firstScreen;
+  if (!b || b.gzipKB === undefined || b.rawKB === undefined) {
+    out.push('基线缺少 firstScreen（gzip/raw）：要么补上并参与比对，要么从基线 schema 删除');
+    return out;
+  }
+  if (String(b.gzipKB) !== String(live.gzipKB)) {
+    out.push('基线 firstScreen gzip=' + b.gzipKB + ' 与实测 ' + live.gzipKB
+      + ' 不一致（确认无误后运行 node scripts/docs-check.mjs --write）');
+  }
+  if (String(b.rawKB) !== String(live.rawKB)) {
+    out.push('基线 firstScreen raw=' + b.rawKB + ' 与实测 ' + live.rawKB
+      + ' 不一致（确认无误后运行 node scripts/docs-check.mjs --write）');
+  }
+  return out;
 }
 
 /* ---------- 3. 断言数（live/write 实测；static 取基线） ---------- */
@@ -238,6 +267,19 @@ function auditDoc(doc, ctx) {
   checkPattern(doc, /共 (\d+) 个文件/, '首屏文件数', ctx.firstScreen.files, null, out);
   checkPattern(doc, /(\d+) 个 index 内联 js/, '内联 js 数', ctx.firstScreen.scripts, null, out);
   checkPattern(doc, /\*\*(\d+\.\d) KB gzip \/ (\d+\.\d) KB raw\*\*/, '首屏 gzip 体积', ctx.firstScreen.gzipKB, null, out);
+  // raw 以前完全不校验（H-02）：同一行里的 raw 值同样要复算
+  checkPattern(doc, /\*\*(\d+\.\d) KB gzip \/ (\d+\.\d) KB raw\*\*/, '首屏 raw 体积',
+    ctx.firstScreen.rawKB, (m) => m[2], out);
+  /* L-28：补三处长期漏检的写法（文档里出现陈旧值却不被判据看见，正是 L-28 的成因）：
+     ① DEVELOPMENT §CI 的冒号句式「38 个运行项：冒烟 + 37 套件」——旧模式只认全角括号；
+     ② 带千分位的合计「6,594 项断言」——旧模式只认「N / N 通过」；
+     ③ README 首屏脚本数「87 个首屏 classic `<script>`」——旧模式只认「N 个 index 内联 js」。 */
+  checkPattern(doc, /(\d+) 个运行项[：:]\s*冒烟 \+ (\d+) 套件/, '运行项数（冒号句式）', ctx.runOrder.length, null, out);
+  checkPattern(doc, /(\d+) 个运行项[：:]\s*冒烟 \+ (\d+) 套件/, '套件数（冒号句式）',
+    ctx.runOrder.length - 1, (m) => m[2], out);
+  checkPattern(doc, /([\d,]+) 项断言/, '合计断言数（千分位句式）',
+    ctx.totalAssertions, (m) => m[1].replace(/,/g, ''), out);
+  checkPattern(doc, /(\d+) 个首屏 classic/, '首屏脚本数', ctx.firstScreen.scripts, null, out);
   return out;
 }
 
@@ -401,6 +443,64 @@ if (SELFTEST) {
         rel: 'FAKE.md', text: '期望读数：`test-all` 2 个运行项 / 5 断言 / 0 失败。',
         lines: ['期望读数：`test-all` 2 个运行项 / 5 断言 / 0 失败。']
       }, ctx).length === 0
+    },
+    {
+      // P0-03a 负控 ①：基线 firstScreen 被手改
+      name: '基线 firstScreen gzip 被手改必须红',
+      hit: () => firstScreenProblems(
+        { firstScreen: { gzipKB: '330.7', rawKB: '882.3' } },
+        { gzipKB: '331.0', rawKB: '882.3' }
+      ).length > 0
+    },
+    {
+      // P0-03a 负控 ②：基线 firstScreen 被手改（raw 单独漂移）
+      name: '基线 firstScreen raw 被手改必须红',
+      hit: () => firstScreenProblems(
+        { firstScreen: { gzipKB: '331.0', rawKB: '882.3' } },
+        { gzipKB: '331.0', rawKB: '883.1' }
+      ).length > 0
+    },
+    {
+      // P0-03a 负控 ③：三值并存（文档 331.0 / 实测 331.0 / 基线 330.7）必须指出基线不一致
+      name: '三值并存（文档=实测≠基线）必须指出基线不一致',
+      hit: () => {
+        const doc = {
+          rel: 'FAKE.md',
+          text: '**共 1 个文件（1 个 index 内联 js），331.0 KB gzip / 1.0 KB raw**\n',
+          lines: ['**共 1 个文件（1 个 index 内联 js），331.0 KB gzip / 1.0 KB raw**']
+        };
+        const live = { scripts: 1, files: 1, gzipKB: '331.0', rawKB: '1.0' };
+        const docOk = auditDoc(doc, Object.assign({}, ctx, { firstScreen: live })).length === 0;
+        const baseBad = firstScreenProblems({ firstScreen: { gzipKB: '330.7', rawKB: '1.0' } }, live).length > 0;
+        return docOk && baseBad;
+      }
+    },
+    {
+      // 文档里的 raw 被手改必须红（以前 raw 完全不校验）
+      name: '文档首屏 raw 值漂移必须红',
+      hit: () => auditDoc({
+        rel: 'FAKE.md',
+        text: '**1.0 KB gzip / 9.9 KB raw**\n',
+        lines: ['**1.0 KB gzip / 9.9 KB raw**']
+      }, ctx).length > 0
+    },
+    {
+      // L-28 负控 ①：冒号句式「N 个运行项：冒烟 + M 套件」（DEVELOPMENT §CI 的真实写法）
+      name: 'L-28 冒号式运行项数陈旧值必须红',
+      hit: () => auditDoc({
+        rel: 'FAKE.md',
+        text: '99 个运行项：冒烟 + 98 套件\n',
+        lines: ['99 个运行项：冒烟 + 98 套件']
+      }, ctx).filter((p) => p.indexOf('冒号句式') >= 0).length >= 2
+    },
+    {
+      // L-28 负控 ②：带千分位的合计断言（TESTING 的真实写法）
+      name: 'L-28 千分位合计断言陈旧值必须红',
+      hit: () => auditDoc({
+        rel: 'FAKE.md',
+        text: '合计 **1 个运行项、9,999 项断言**\n',
+        lines: ['合计 **1 个运行项、9,999 项断言**']
+      }, ctx).some((p) => p.indexOf('千分位句式') >= 0)
     }
   ];
   let ok = true;
@@ -448,8 +548,16 @@ if (MODE === 'static') {
 
 const firstScreen = measureFirstScreen();
 console.log('实测首屏：' + firstScreen.files + ' 个文件（' + firstScreen.scripts + ' 个内联 js），'
-  + firstScreen.gzipKB + ' KB gzip / ' + firstScreen.rawKB + ' KB raw');
+  + firstScreen.gzipKB + ' KB gzip / ' + firstScreen.rawKB + ' KB raw'
+  + '（' + firstScreen.measure.node + ' / zlib ' + firstScreen.measure.zlib
+  + '；换行已归一为 LF，逐文件 gzip -9）');
 if (MODE !== 'static') console.log('实测性能门禁：' + gateCount + ' 项');
+
+// P0-03a：基线 firstScreen 写进去就必须被读、被比（以前只写不比）
+if (MODE !== 'write' && fs.existsSync(BASELINE)) {
+  const baseFs = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
+  firstScreenProblems(baseFs, firstScreen).forEach((p) => problems.push(p));
+}
 
 if (MODE === 'write') {
   const payload = {

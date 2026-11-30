@@ -163,6 +163,13 @@ section('D1：粘贴入口复用注册表（不再维护第二条解析链）');
   let errMsg = '';
   try { await QB.DataIO.parsePastedText('纯文字内容没有题目结构'); } catch (e) { errMsg = String(e.message); }
   ok(errMsg.indexOf('未能从 Markdown 中识别出题目') >= 0, '无法识别内容保留原「解析失败」提示（实际：' + errMsg + '）');
+  ok(errMsg.indexOf('两列/CSV 解析') >= 0, 'L-21：同时保留 .txt/CSV 分支的真实原因（不被 Markdown 回退掩盖，实际：' + errMsg + '）');
+
+  // 抛错路径（.txt 分支直接失败）同样要带出真实原因，而不是只剩 Markdown 的排版提示
+  let errMsg2 = '';
+  try { await QB.DataIO.parsePastedText('随便一行\n另一行'); } catch (e) { errMsg2 = String(e.message); }
+  ok(errMsg2.indexOf('未找到「题目/题干」列') >= 0, 'L-21：.txt 分支报错原因进入最终提示（实际：' + errMsg2 + '）');
+  ok(errMsg2.indexOf('未能从 Markdown 中识别出题目') >= 0, 'L-21：Markdown 回退原因同时保留（实际：' + errMsg2 + '）');
 
   let emptyThrew = false;
   try { await QB.DataIO.parsePastedText('   '); } catch (e) { emptyThrew = true; }

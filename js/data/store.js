@@ -428,6 +428,27 @@
   }
 
   /**
+   * 键集指纹（断点续传判据）：键数 + 键名总长度 + FNV-1a 32 位。
+   * 只回答「待迁键集合是否还是同一批」，不参与内容寻址；因此不引入 L0 哈希依赖
+   * （data/store 在模块装配顺序上早于 utils/fnv）。
+   */
+  function keySetFingerprint(keys) {
+    let h = 0x811c9dc5;
+    let chars = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      chars += k.length;
+      for (let j = 0; j < k.length; j++) {
+        h ^= k.charCodeAt(j);
+        h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+      }
+      h ^= 0x1f; // 键分隔符，避免 ['ab','c'] 与 ['a','bc'] 同值
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    return keys.length + ':' + chars + ':' + ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  /**
    * 分批计划：**题库分片每片单独一批**（在途只有 1 片 ≈200 题）；
    * 其余小键（复习状态/日志段/偏好）最多 64 个一批。批次同时也是断点粒度。
    */
@@ -1413,9 +1434,12 @@
       const total = allKeys.length;
       const shardsTotal = allKeys.filter((k) => tagOf(k).kind === 'questionShard').length;
 
-      // 断点续传：同一键集合（键数一致）才复用；否则从头重跑（覆盖同名键，仍然幂等）
+      // 断点续传：必须是**同一键集合**（键集指纹一致）才复用。
+      // 只比键数会漏：中断期间新增一个键并删除另一个键，键数不变但 seq 全错位，
+      // 续传按 done 跳过前缀 → 新键永远不被迁移，随后 init 清理 LS 副本就真丢了。
+      const keyFp = keySetFingerprint(allKeys);
       const prev = readProgress();
-      const resumable = !!(prev && prev.phase === 'v5-to-v6' && prev.total === total
+      const resumable = !!(prev && prev.phase === 'v5-to-v6' && prev.total === total && prev.keyFp === keyFp
         && typeof prev.done === 'number' && prev.done > 0 && prev.done <= total);
       const startAt = resumable ? prev.done : 0;
       let shardsDone = resumable ? Math.min(Number(prev.shardsDone) || 0, shardsTotal) : 0;
@@ -1424,6 +1448,7 @@
         const p = {
           phase: 'v5-to-v6', done: done, total: total, cursor: cursor,
           shardsDone: shardsDone, shardsTotal: shardsTotal,
+          keyFp: keyFp,
           percent: total ? Math.floor((done / total) * 100) : 100,
           at: new Date().toISOString()
         };
@@ -1484,7 +1509,8 @@
       });
       return {
         keys: total, copied: copied, bytes: bytes, ms: Date.now() - started,
-        mismatched: 0, verified: verified, resumed: resumable, startAt: startAt
+        mismatched: 0, verified: verified, resumed: resumable, startAt: startAt,
+        keyFp: keyFp
       };
     },
 

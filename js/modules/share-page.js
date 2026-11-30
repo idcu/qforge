@@ -20,13 +20,26 @@
     return 'data:' + (rec.mime || 'application/octet-stream') + ';base64,' + QB.Base64.encodeBytes(rec.bytes);
   }
 
-  const IMG_TAG_RE = /<img class="rt-img" data-asset="([^"]+)" alt="([^"]*)" \/>/g;
+  // 容错解析（L-19）：只锚定 data-asset，不锚定属性顺序/自闭合写法。
+  // 旧实现把 RichText 的整段输出格式写死在这里，RichText 一改属性顺序就静默漏替换，
+  // 而 missing 仍按「收集到的 id 集合」算成 0，导出结果看起来一切正常。
+  const IMG_TAG_RE = /<img[^>]*\sdata-asset="([^"]+)"[^>]*>/g;
 
-  /** 把 RichText 输出的图片占位替换为内嵌 data URL；缺失时降级为纯文本占位 */
-  function embedAssets(html, assetMap) {
-    return String(html || '').replace(IMG_TAG_RE, function (_m, id, alt) {
+  /**
+   * 把 RichText 输出的图片占位替换为内嵌 data URL；缺失时降级为纯文本占位。
+   * @param {Object} [stats] 可选计数器：{embedded, missing} 按**实际替换结果**累加，
+   *   供 buildHTML 统计（而不是按收集到的 id 反推，避免解析失配时谎报 0 缺失）。
+   */
+  function embedAssets(html, assetMap, stats) {
+    return String(html || '').replace(IMG_TAG_RE, function (tag, id) {
+      const altMatch = /alt="([^"]*)"/.exec(tag);
+      const alt = altMatch ? altMatch[1] : '';
       const url = assetMap && assetMap.get ? dataUrl(assetMap.get(id)) : '';
-      if (url) return '<img class="rt-img" src="' + url + '" alt="' + alt + '" />';
+      if (url) {
+        if (stats) stats.embedded++;
+        return '<img class="rt-img" src="' + url + '" alt="' + alt + '" />';
+      }
+      if (stats) stats.missing++;
       return '<span class="rt-img-missing">[' + (alt || '图片缺失') + ']</span>';
     });
   }
@@ -135,10 +148,9 @@
     if (!payload || payload.kind === 'history') throw new Error('历史记录不支持分享页导出');
     const bank = payload.bank || {};
     const questions = (payload.entries || []).map((e) => e.question).filter(Boolean);
-    const ids = collectIds(questions);
-    let missing = 0;
-    ids.forEach((id) => { if (!assetMap || !assetMap.get || !assetMap.get(id)) missing++; });
-    const embed = (html) => embedAssets(html, assetMap);
+    // 计数来自实际替换结果（L-19）：解析失配时 missing 会如实变大，而不是恒 0
+    const stats = { embedded: 0, missing: 0 };
+    const embed = (html) => embedAssets(html, assetMap, stats);
     const title = bank.name || '题库';
     const today = new Date();
     const stamp = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
@@ -154,8 +166,8 @@
       content: content,
       ext: 'html',
       mime: 'text/html;charset=utf-8',
-      assetCount: ids.length - missing,
-      missing: missing
+      assetCount: stats.embedded,
+      missing: stats.missing
     };
   }
 

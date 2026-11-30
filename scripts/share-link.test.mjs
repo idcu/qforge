@@ -217,6 +217,49 @@ if (!QB.Base64 || !QB.ShareLink) {
       '材料题父子结构进入分享页');
   }
 
+  /* ================= 5b. L-19：图片内嵌契约显式化 ================= */
+  section('分享页图片内嵌：只认 data-asset，缺失数按实际替换统计');
+  {
+    const payload = {
+      kind: 'bank',
+      bank: { name: '图注契约' },
+      entries: [{
+        question: {
+          type: 'essay', reference_answer: '答',
+          question: '图一 ![](asset:as0000aaaa-1) 图二 ![](asset:as0000bbbb-2)'
+        }
+      }]
+    };
+    const map = new Map([['as0000aaaa-1', { bytes: new Uint8Array([1, 2, 3]), mime: 'image/png' }]]);
+    const built = QB.SharePage.buildHTML(payload, map);
+    eq(built.assetCount, 1, '内嵌计数 = 实际替换成功的图片数');
+    eq(built.missing, 1, '缺失计数 = 实际降级为占位的图片数');
+    ok(built.content.indexOf('data:image/png;base64,') >= 0, '有资产的图片内嵌为 data URL');
+    ok(built.content.indexOf('[图片缺失]') >= 0, '缺资产的图片降级为占位文字');
+
+    // 属性顺序/自闭合写法变化仍可解析：契约只锚定 data-asset
+    const variant = '<img alt="甲" data-asset="as0000aaaa-1" class="rt-img">';
+    const stats = { embedded: 0, missing: 0 };
+    const out = QB.SharePage.embedAssets(variant, map, stats);
+    ok(out.indexOf('data:image/png;base64,') >= 0, '属性顺序不同（未自闭合）的 img 仍被内嵌');
+    eq(stats.embedded, 1, '容错解析同样累加成功计数');
+    const lost = QB.SharePage.embedAssets('<img data-asset="as0000cccc-3">', map);
+    ok(lost.indexOf('[图片缺失]') >= 0, '无 alt 的缺失图用默认占位文案');
+    eq(QB.SharePage.embedAssets('<img data-asset="as0000dddd-4" />', map).indexOf('data:image/png;base64,'), -1,
+      '映射里没有该 id 时不做内嵌（同一 map 的对照）');
+
+    // 计数按「实际替换结果」而非去重 id 集合：同一缺失图引用两次 → 页面上有两处占位
+    const twice = QB.SharePage.buildHTML({
+      kind: 'bank',
+      bank: { name: '重复图' },
+      entries: [{
+        question: { type: 'essay', question: '![](asset:as0000eeee-5) 与 ![](asset:as0000eeee-5)', reference_answer: '' }
+      }]
+    }, new Map());
+    eq(twice.missing, 2, '同一缺失图引用两次 → missing=2（按实际占位数，不按去重 id 算 1）');
+    eq(twice.assetCount, 0, '全部缺失时内嵌计数为 0');
+  }
+
   /* ================= 6. 粘贴入口：分享码 / 回链 ================= */
   section('粘贴入口识别分享码 / 回链');
   {

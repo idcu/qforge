@@ -230,6 +230,41 @@ section('迁移 v6：中断后重入（不写标记、LS 不变、最终收敛�
   eq((await QB.DB.questions.list(seeded.bank.id, {})).items.length, 420, '重入后题目完整');
 }
 
+section('迁移 v6：中断期间键集合改变（键数不变）→ 不复用断点，全量重迁');
+{
+  const fail = { on: true, count: 0, at: 40 };
+  const idb = createMemoryIDB({ failWrite: () => (fail.on ? (++fail.count === fail.at) : false) });
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  const seeded = await seedData(QB);
+  S.setSync(QB.KEYS.metaSchema, 5);
+  S.setSync('probe-victim', { n: 2 }); // 迁移前就存在的键，用于制造「键数不变的换键」
+  await throwsAsync(() => QB.Migration.run(), /模拟写入失败|完整性|事务/, '首轮迁移中途被打断');
+  const prog = QB.Store.migrationProgress();
+  ok(prog && typeof prog.keyFp === 'string' && prog.keyFp.length > 0,
+    '断点进度记录键集指纹（' + (prog && prog.keyFp) + '）');
+  ok(prog && prog.done > 0 && prog.done < prog.total, '断点落在中途（done=' + (prog && prog.done) + '/' + (prog && prog.total) + '）');
+
+  const domainOf = () => QB.Store.lsSource().keys().filter((k) => !QB.Store.isBootstrap(k));
+  const before = domainOf().length;
+  // 键数不变的集合变化：删一个旧键、加一个新键（旧的续传判据只看键数 → 误判可续传）
+  S.remove('probe-victim');
+  S.setSync('probe-extra', { n: 1 });
+  eq(domainOf().length, before, '键数不变（删除 1 个 + 新增 1 个）');
+
+  fail.on = false;
+  const r = await QB.Migration.run();
+  eq(r.backend.backend, 'idb', '集合变化后迁移仍成功');
+  eq(r.backend.migrated.resumed, false, '键集指纹不一致 → 不复用断点（全量重迁）');
+  eq(r.backend.migrated.startAt, 0, '续传起点回到 0（不跳前缀）');
+  eq(r.backend.migrated.verified, r.backend.migrated.keys, '全量重迁逐键校验全部键');
+  const extra = S.get('probe-extra');
+  ok(extra && extra.n === 1, '中断期间新增的键被迁进 IDB（漏迁会在这里暴露）');
+  ok(await lsMatchesIdb(QB), '全量重迁后逐键一致');
+  eq((await QB.DB.questions.list(seeded.bank.id, {})).items.length, 420, '题目数量未变（420）');
+}
+
 section('迁移 v6：进度订阅（百分比 / 已完成分片 / 总片数）');
 {
   const idb = createMemoryIDB();
@@ -295,7 +330,10 @@ section('迁移 v6：多标签并发只迁移一次');
   const locked = [ra, rb].filter((r) => r && r.locked);
   eq(winners.length, 1, '只有一个标签执行 LS→IDB 迁移');
   eq(locked.length, 1, '另一个标签被迁移锁挡住');
-  eq(a.QB.Store.marker, 'idb', '迁移标记已写 idb');
+  // H-01：抢锁改为「真读盘 + 写后回读」的异步流程，两个标签谁先落盘不再由调用顺序决定；
+  // 断言不变（迁移标记必须落到胜者侧），只按胜者定位，不写死是 a。
+  const winnerSide = (ra && ra.backend && ra.backend.backend === 'idb') ? a : b;
+  eq(winnerSide.QB.Store.marker, 'idb', '迁移标记已写 idb（胜者侧）');
   ok(await lsMatchesIdb(a.QB), '迁移结果逐键一致');
   // 另一个标签「刷新」后水合 IDB 并读同一份数据（等价 app.boot：initStore → DB.init）
   const info = await b.QB.Storage.initStore();
@@ -2536,6 +2574,320 @@ section('外壳水合（M1/M2）：按需扩窗 + 配额口径不返回部分值
   eq(ins.inserted, 1, '部分视图下导入成功（入口显式 ensure，不静默放行）');
   ok(Q4.Storage.isFullyHydrated(), '导入完成后全量视图成立（写路径 ensure 生效）');
   eq(await Q4.DB.questions.count(bankId), total + 1, '导入后题目数 +1（未半写）');
+}
+
+/* ============================================================ */
+section('P0-02：内存 IDB 替身补齐 IDBKeyRange 与 versionchange/blocked 派发');
+{
+  const R = await import('./lib/idb-memory.mjs');
+  const KR = R.IDBKeyRange;
+  // 负控前置：实现被删掉时这里直接红（不是「退化成全量读还绿」）
+  ok(!!KR && typeof KR.bound === 'function' && typeof KR.lowerBound === 'function' &&
+     typeof KR.upperBound === 'function' && typeof KR.only === 'function',
+    '替身导出 IDBKeyRange.bound/lowerBound/upperBound/only');
+  const eBad = (() => { try { KR.bound('d', 'b'); return null; } catch (e) { return e; } })();
+  ok(!!eBad && eBad.name === 'DataError', 'bound 下界大于上界抛 DataError（与浏览器一致）');
+
+  const idbR = createMemoryIDB();
+  const openDb = (factory, name, version, setup) => new Promise((resolve, reject) => {
+    const req = factory.open(name, version);
+    req.onupgradeneeded = () => { if (setup) setup(req.result); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const dbR = await openDb(idbR, 'range-db', 1, (db) => {
+    const s = db.createObjectStore('s', { keyPath: 'key' });
+    s.createIndex('by_kind', 'kind');
+  });
+  const runTx = (fn, mode) => new Promise((resolve, reject) => {
+    const tx = dbR.transaction('s', mode || 'readonly');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    fn(tx.objectStore('s'), tx);
+  });
+  const keys = ['a', 'b', 'c', 'd', 'e'];
+  await runTx((st) => { keys.forEach((k) => st.put({ key: k, kind: k === 'c' ? 'x' : 'y' })); }, 'readwrite');
+  // 读请求必须在事务内发起：包一层便捷函数
+  const readKeys = (range) => new Promise((resolve) => {
+    const tx = dbR.transaction('s', 'readonly');
+    const req = tx.objectStore('s').getAllKeys(range);
+    req.onsuccess = () => resolve(req.result);
+  });
+  const readCount = (range) => new Promise((resolve) => {
+    const tx = dbR.transaction('s', 'readonly');
+    const req = tx.objectStore('s').count(range);
+    req.onsuccess = () => resolve(req.result);
+  });
+  const readIndex = (range) => new Promise((resolve) => {
+    const tx = dbR.transaction('s', 'readonly');
+    const req = tx.objectStore('s').index('by_kind').getAllKeys(range);
+    req.onsuccess = () => resolve(req.result);
+  });
+
+  eq((await readKeys(KR.bound('b', 'd'))).join(''), 'bcd', 'bound 闭区间：b..d 含两端');
+  eq((await readKeys(KR.bound('b', 'd', true, true))).join(''), 'c', 'bound 开区间：排除两端');
+  eq((await readKeys(KR.bound('b', 'd', true, false))).join(''), 'cd', 'bound 左开右闭');
+  eq((await readKeys(KR.lowerBound('c'))).join(''), 'cde', 'lowerBound 默认含下界');
+  eq((await readKeys(KR.lowerBound('c', true))).join(''), 'de', 'lowerBound 开区间');
+  eq((await readKeys(KR.upperBound('c'))).join(''), 'abc', 'upperBound 默认含上界');
+  eq((await readKeys(KR.upperBound('c', true))).join(''), 'ab', 'upperBound 开区间');
+  eq((await readKeys(KR.only('c'))).join(''), 'c', 'only 单键');
+  eq((await readKeys(KR.bound('x', 'z'))).length, 0, '区间无命中返回空数组（不是全量）');
+  eq(await readCount(KR.bound('b', 'd')), 3, 'count(range) 按区间计数');
+  eq((await readIndex(KR.bound('x', 'x\uffff'))).length, 1, '索引区间读：跨记录按索引键过滤');
+
+  // 跨物理分片：生产键形 questions:<bank>:<i> 的前缀区间
+  const idbS = createMemoryIDB();
+  const dbS = await openDb(idbS, 'shard-db', 1, (db) => db.createObjectStore('s', { keyPath: 'key' }));
+  await new Promise((resolve) => {
+    const tx = dbS.transaction('s', 'readwrite');
+    tx.oncomplete = resolve;
+    const st = tx.objectStore('s');
+    ['questions:bk:0', 'questions:bk:1', 'questions:bk:2', 'questions:other:0', 'meta:theme']
+      .forEach((k) => st.put({ key: k, v: 1 }));
+  });
+  const shardKeys = await new Promise((resolve) => {
+    const tx = dbS.transaction('s', 'readonly');
+    const req = tx.objectStore('s').getAll(KR.bound('questions:bk:', 'questions:bk:\uffff'));
+    req.onsuccess = () => resolve(req.result.map((r) => r.key));
+  });
+  eq(shardKeys.length, 3, '跨分片前缀区间只回本库 3 个分片（不含 other/meta）');
+  dbR.close();
+  dbS.close();
+
+  // onversionchange：旧连接收到通知并让路后，升级才继续
+  const idbE = createMemoryIDB();
+  const D1 = await openDb(idbE, 'ver-db', 1, (db) => { db.createObjectStore('s', { keyPath: 'key' }); });
+  let versionChanged = 0;
+  D1.onversionchange = () => { versionChanged += 1; D1.close(); };
+  const D2 = await openDb(idbE, 'ver-db', 2, (db) => { db.createObjectStore('s2', { keyPath: 'key' }); });
+  eq(versionChanged, 1, 'onversionchange 派发 1 次（旧连接被通知）');
+  eq(idbE.stats().versionChange, 1, '计数器：versionchange 派发次数 = 1');
+  eq(D2.version, 2, '旧连接让路后升级到 v2');
+  ok(D2.objectStoreNames.contains('s2'), '升级事务内新建的对象仓已生效');
+
+  // blocked：旧连接不让路 → 新连接收到 blocked 并挂起，close 后继续
+  const idbB = createMemoryIDB();
+  const B1 = await openDb(idbB, 'blocked-db', 1, (db) => { db.createObjectStore('s', { keyPath: 'key' }); });
+  B1.onversionchange = () => { /* 故意不让路 */ };
+  let blockedCount = 0;
+  let upgraded = false;
+  const reqB = idbB.open('blocked-db', 2);
+  reqB.onblocked = () => { blockedCount += 1; };
+  reqB.onupgradeneeded = () => { upgraded = true; };
+  await new Promise((r) => setTimeout(r, 0));
+  eq(blockedCount, 1, 'onblocked 派发 1 次（旧连接不让路）');
+  eq(idbB.stats().blocked, 1, '计数器：blocked 派发次数 = 1');
+  eq(upgraded, false, '阻塞期间不提前升级');
+  B1.close();
+  await new Promise((r) => setTimeout(r, 0));
+  eq(upgraded, true, '旧连接关闭后挂起的升级继续（blocked → 升级）');
+
+  // 生产分支命中：注入 IDBKeyRange 后 Store.init 必须走区间读（统计计数证明，不用返回值代替）
+  const idbP = createMemoryIDB();
+  const rawP = new Map();
+  const H1 = await makeHarness({ indexedDB: idbP, raw: rawP });
+  const Q1 = H1.QB;
+  Q1.DB.init();
+  await Q1.Storage.initStore();
+  const seededP = await seedData(Q1);
+  await Q1.Storage.flush();
+  await Q1.Migration.run();
+  const totalP = seededP.items.length;
+
+  // 同一 IDB 上两次「二次启动」：一次注入区间读替身，一次不注入 → 除读取路径外生命周期完全相同
+  const r0 = idbP.stats().rangeReads;
+  const H2 = await makeHarness({ indexedDB: idbP, raw: rawP, IDBKeyRange: KR });
+  H2.QB.DB.init();
+  await H2.QB.Storage.initStore();
+  const r2 = idbP.stats().rangeReads;
+  ok(r2 > r0, '注入 IDBKeyRange 后 Store.init 命中生产区间读快路径（' + (r2 - r0) + ' 次区间读）');
+  await H2.QB.Storage.ensureAll();
+
+  const rBeforeH3 = idbP.stats().rangeReads;
+  const H3 = await makeHarness({ indexedDB: idbP, raw: rawP });
+  H3.QB.DB.init();
+  await H3.QB.Storage.initStore();
+  eq(idbP.stats().rangeReads, rBeforeH3, '负控：不注入 IDBKeyRange 时区间读 0 次（走降级全量读）');
+  await H3.QB.Storage.ensureAll();
+  eq(H2.QB.Storage.keys().slice().sort().join('|'), H3.QB.Storage.keys().slice().sort().join('|'),
+    '区间读路径与全量读路径键集逐字节一致');
+  eq(await H2.QB.DB.questions.count(seededP.bank.id), totalP, '区间读路径题目数一致（' + totalP + '）');
+  eq(await H3.QB.DB.questions.count(seededP.bank.id), totalP, '全量读路径题目数一致（' + totalP + '）');
+  eq(H2.QB.Storage.usageBytes(), H3.QB.Storage.usageBytes(),
+    '区间读路径与全量读路径占用口径一致（' + H2.QB.Storage.usageBytes() + '）');
+}
+
+/* ============================================================ */
+section('P0-01：IDB 模式的 *Fresh 真读盘（双上下文写、三类冲突、迁移锁）');
+{
+  // 两个标签替身共享同一 IDB + 同一 LS（等价双标签），都切到 IDB 并全量水合该库
+  const idb = createMemoryIDB();
+  const raw = new Map();
+  const A = await makeHarness({ indexedDB: idb, raw: raw });
+  const B = await makeHarness({ indexedDB: idb, raw: raw });
+  A.QB.DB.init(); B.QB.DB.init();
+  await A.QB.Storage.initStore(); await B.QB.Storage.initStore();
+  const seeded = await seedData(A.QB);
+  const bankId = seeded.bank.id;
+  await A.QB.Storage.flush();
+  await A.QB.Migration.run();
+  await A.QB.Storage.ensureAll();
+  await B.QB.Storage.initStore();
+  await B.QB.Storage.ensureAll();
+  ok(A.QB.Storage.mode === 'idb' && B.QB.Storage.mode === 'idb', '前置：两个上下文都在 IDB 模式');
+
+  // 磁盘真相读取（第三个上下文，全新缓存）
+  const diskOf = async () => {
+    const C = await makeHarness({ indexedDB: idb, raw: raw });
+    C.QB.DB.init();
+    await C.QB.Storage.initStore();
+    await C.QB.Storage.ensureAll();
+    const list = await C.QB.DB.questions.list(bankId, {});
+    return { ids: list.items.map((q) => q.id), total: list.total };
+  };
+
+  // ① 两个上下文各追加一次（顺序执行）：后写者必须看到前者的磁盘写入
+  const a1 = await A.QB.DB.questions.create(bankId, { type: 'judge', question: 'A 追加题', answer: '正确' });
+  const b1 = await B.QB.DB.questions.create(bankId, { type: 'judge', question: 'B 追加题', answer: '正确' });
+  const d1 = await diskOf();
+  ok(d1.ids.indexOf(a1.id) >= 0 && d1.ids.indexOf(b1.id) >= 0,
+    '双上下文各写一次：磁盘同时包含两条（' + d1.ids.length + ' 条）');
+  eq(d1.total, 420 + 2, '磁盘题目总数 = 420 + 2（后写者读到前者的写入，未覆盖）');
+
+  // ② APPEND_CONFLICT：写盘后回读前插入一次其它标签的写 → 必须检出冲突并重试成功
+  let appendInjected = false;
+  const aFlush = A.QB.Storage.flush.bind(A.QB.Storage);
+  A.QB.Storage.flush = async function () {
+    const r = await aFlush();
+    if (!appendInjected) {
+      appendInjected = true;
+      await B.QB.DB.questions.create(bankId, { type: 'judge', question: '并发插入题', answer: '正确' });
+      await B.QB.Storage.flush();
+      await new Promise((r) => setTimeout(r, 0)); // 等对端写入真正落地，排除替身调度抖动
+    }
+    return r;
+  };
+  const a2 = await A.QB.DB.questions.create(bankId, { type: 'judge', question: 'A 冲突重试题', answer: '正确' });
+  A.QB.Storage.flush = aFlush;
+  const d2 = await diskOf();
+  ok(d2.ids.indexOf(a2.id) >= 0, 'APPEND_CONFLICT 路径：重试后 A 的题目落盘（' + a2.id + '）');
+  eq(d2.total, 420 + 3 + 1, '冲突重试不丢任一方（420+2+1+1）');
+
+  // ③ UPDATE_CONFLICT 同族（确定性版）：另一个标签先改题干（已落盘），
+  // A 的缓存仍是旧值；A 只改分类时必须「合并到磁盘最新值」，不能把题干回退成旧文本。
+  const target = a2;
+  const bUpd = await B.QB.DB.questions.update(target.id, { question: 'B 并发改题' });
+  eq(bUpd.question, 'B 并发改题', '前置：另一标签已把题干改为 B 版本并落盘');
+  const upd = await A.QB.DB.questions.update(target.id, { category: 'A 只改分类' });
+  eq(upd.question, 'B 并发改题', 'A 的更新基于磁盘最新值（未用本页过期缓存覆盖题干）');
+  eq(upd.category, 'A 只改分类', 'A 的补丁本身生效');
+  const d3 = await diskOf();
+  const C3 = await makeHarness({ indexedDB: idb, raw: raw });
+  C3.QB.DB.init();
+  await C3.QB.Storage.initStore();
+  await C3.QB.Storage.ensureAll();
+  let diskQ = null;
+  for (const i of C3.QB.QuestionShards.indexesOf(bankId)) {
+    const hit = (await C3.QB.QuestionShards.shardOfFresh(bankId, i)).find((q) => q.id === target.id);
+    if (hit) { diskQ = hit; break; }
+  }
+  ok(!!diskQ && diskQ.question === 'B 并发改题' && diskQ.category === 'A 只改分类',
+    '磁盘上两条改动同时存在（题干=B / 分类=A；实际 ' + (diskQ && diskQ.question + ' / ' + diskQ.category) + '）');
+  eq(d3.total, 420 + 4, '更新不改变题目总数');
+
+  // ④ REMOVE_CONFLICT：删盘后回读前，其它标签改了同一题（重新写回）→ 检出并重试删除
+  let removeInjected = false;
+  const aFlush3 = A.QB.Storage.flush.bind(A.QB.Storage);
+  A.QB.Storage.flush = async function () {
+    const r = await aFlush3();
+    if (!removeInjected) {
+      removeInjected = true;
+      await B.QB.DB.questions.update(target.id, { question: 'B 删前并发改' });
+      await B.QB.Storage.flush();
+      await new Promise((r) => setTimeout(r, 0)); // 等对端写入真正落地，排除替身调度抖动
+    }
+    return r;
+  };
+  const removed = await A.QB.DB.questions.remove(target.id);
+  A.QB.Storage.flush = aFlush3;
+  ok(!!removed && removed.id === target.id, 'REMOVE_CONFLICT 路径：重试后删除成功（' + (removed && removed.id) + '）');
+  const d4 = await diskOf();
+  ok(d4.ids.indexOf(target.id) < 0, '磁盘上该题确实已删除（并发写回被检出并覆盖）');
+
+  // ⑤ 迁移锁：两个上下文同时抢 → 只有一个成功；释放后可再获取
+  const lockKey = A.QB.KEYS.metaMigrationLock;
+  const [la, lb] = await Promise.all([
+    A.QB.MigrationCore.tryLock('t-a'),
+    B.QB.MigrationCore.tryLock('t-b')
+  ]);
+  eq([la, lb].filter(Boolean).length, 1, '并发 tryLock：只有一个上下文抢到（a=' + la + ', b=' + lb + '）');
+  const holder = la ? A : B;
+  const other = la ? B : A;
+  const otherOwner = la ? 't-b' : 't-a';
+  const holderOwner = la ? 't-a' : 't-b';
+  eq(await other.QB.MigrationCore.tryLock(otherOwner), false, '持锁期间另一个上下文抢不到');
+  await holder.QB.MigrationCore.releaseLock(holderOwner);
+  eq(await other.QB.MigrationCore.tryLock(otherOwner), true, '释放后另一个上下文可以再次获取');
+  await other.QB.MigrationCore.releaseLock(otherOwner);
+  ok(!A.QB.Storage.getFresh(lockKey, null), '锁最终已释放（磁盘无残留）');
+}
+
+/* ============================================================ */
+section('P0-01 性能：append/update 真读盘的配对读数（5k / 50k）');
+{
+  const idb = createMemoryIDB();
+  const H = await makeHarness({ indexedDB: idb });
+  const Q = H.QB;
+  Q.DB.init();
+  await Q.Storage.initStore();
+  const bank = await Q.DB.banks.create({ name: '读放大测量库' });
+  await Q.Storage.flush();
+  await Q.Migration.run();
+  await Q.Storage.ensureAll();
+
+  const build = (n) => {
+    const list = [];
+    for (let i = 0; i < n; i++) {
+      list.push({ id: 'perf-' + i, bankId: bank.id, type: 'judge', question: '测量题' + i, answer: '正确', contentHash: 'hp' + i });
+    }
+    Q.QuestionShards.writeAll(bank.id, list);
+  };
+  const timeIt = async (fn, rounds) => {
+    const samples = [];
+    for (let i = 0; i < rounds; i++) {
+      const t0 = process.hrtime.bigint();
+      await fn(i);
+      samples.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    }
+    samples.sort((x, y) => x - y);
+    return samples[Math.floor(samples.length / 2)];
+  };
+  const readBackOf = Q.Storage.readBack.bind(Q.Storage);
+  const cacheReadOf = async (key, dv) => Q.Storage.getFresh(key, dv); // 改动前的「回读」实现（命中本页缓存）
+
+  for (const n of [5000, 50000]) {
+    build(n);
+    await Q.Storage.flush();
+    // 真读盘（改动后）与缓存命中（改动前）配对交错测量，各 15 次取中位数
+    const disk = await timeIt(() => Q.DB.questions.create(bank.id, { type: 'judge', question: '读数题', answer: '正确' }), 15);
+    Q.Storage.readBack = cacheReadOf;
+    const cache = await timeIt(() => Q.DB.questions.create(bank.id, { type: 'judge', question: '读数题', answer: '正确' }), 15);
+    Q.Storage.readBack = readBackOf;
+    ok(Number.isFinite(disk) && Number.isFinite(cache),
+      n + ' 题库：append 每次「真读盘」中位 ' + disk.toFixed(2) + ' ms / 「缓存命中(改动前)」中位 ' +
+      cache.toFixed(2) + ' ms（新增读盘成本 ' + (disk - cache).toFixed(2) + ' ms）');
+    const upd = n === 5000 ? (await Q.DB.questions.list(bank.id, { limit: 1 })).items[0] : null;
+    if (upd) {
+      const diskU = await timeIt(() => Q.DB.questions.update(upd.id, { question: '改' + Math.random() }), 10);
+      Q.Storage.readBack = cacheReadOf;
+      const cacheU = await timeIt(() => Q.DB.questions.update(upd.id, { question: '改' + Math.random() }), 10);
+      Q.Storage.readBack = readBackOf;
+      ok(Number.isFinite(diskU) && Number.isFinite(cacheU),
+        n + ' 题库：update 每次「真读盘」中位 ' + diskU.toFixed(2) + ' ms / 「缓存命中(改动前)」中位 ' +
+        cacheU.toFixed(2) + ' ms（新增读盘成本 ' + (diskU - cacheU).toFixed(2) + ' ms）');
+    }
+  }
 }
 
 /* ============================================================ */

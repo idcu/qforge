@@ -7,7 +7,9 @@
  *   indexedDB.open(name, version) / onupgradeneeded / onsuccess / onerror
  *   db.objectStoreNames / createObjectStore / deleteObjectStore / close
  *   db.transaction(names, mode[, durability]) / tx.objectStore / oncomplete / onerror / onabort
- *   store.put/add/get/getAll/getAllKeys/delete/clear/count/index(name).getAll
+ *   store.put/add/get/getAll/getAllKeys/delete/clear/count(index(name).getAll)
+ *   IDBKeyRange.bound/lowerBound/upperBound/only（区间读快路径的生产分支）
+ *   db.onversionchange / req.onblocked 派发（连接计数模型，见 db._conns）
  * 事务语义：写操作立即作用于内存并记录 journal；事务结束前 abort（或任一请求失败）
  * 会把改动整体回滚，用于验证「失败不半写」。
  *
@@ -92,6 +94,50 @@ function compareKeys(a, b) {
   return 0;
 }
 
+/* ---------------- IDBKeyRange 替身 ----------------
+ * 生产 `js/data/store.js` 的区间读快路径只在 `typeof IDBKeyRange !== 'undefined'` 时生效。
+ * 本替身补齐同名 API，使 Node 测试能真正命中该分支（此前一律退化为全量读，属 H-05 根因）。
+ * 语义与浏览器同名：开/闭区间、单边无界、下界大于上界抛 DataError。
+ */
+function createKeyRange(lower, upper, lowerOpen, upperOpen) {
+  return {
+    __keyRange: true,
+    lower: lower,
+    upper: upper,
+    lowerOpen: !!lowerOpen,
+    upperOpen: !!upperOpen
+  };
+}
+
+function isKeyRange(q) {
+  return !!(q && typeof q === 'object' && q.__keyRange === true);
+}
+
+/** 键是否落在区间内（含开闭语义；undefined 表示该端无界） */
+function keyInRange(range, key) {
+  if (range.lower !== undefined) {
+    const c = compareKeys(key, range.lower);
+    if (c < 0 || (c === 0 && range.lowerOpen)) return false;
+  }
+  if (range.upper !== undefined) {
+    const c = compareKeys(key, range.upper);
+    if (c > 0 || (c === 0 && range.upperOpen)) return false;
+  }
+  return true;
+}
+
+export const IDBKeyRange = {
+  only(value) { return createKeyRange(value, value, false, false); },
+  lowerBound(lower, open) { return createKeyRange(lower, undefined, !!open, true); },
+  upperBound(upper, open) { return createKeyRange(undefined, upper, true, !!open); },
+  bound(lower, upper, lowerOpen, upperOpen) {
+    if (lower !== undefined && upper !== undefined && compareKeys(lower, upper) > 0) {
+      throw domError('DataError', 'bound 下界大于上界');
+    }
+    return createKeyRange(lower, upper, !!lowerOpen, !!upperOpen);
+  }
+};
+
 /** 对象仓元数据（keyPath/autoIncrement/indexes） */
 function createStoreMeta(name, options) {
   const o = options || {};
@@ -114,6 +160,20 @@ function recordBytes(key, value) {
   return (s.length + String(key).length + 2) * 2;
 }
 
+/**
+ * 完成一次版本升级：先派发 onupgradeneeded（此时 req.result 可见），再成功打开。
+ * 由 open() 与「等待旧连接关闭后重试」两处共用，保证两条路径语义一致。
+ */
+function finishUpgrade(db, req, newVersion) {
+  const oldVersion = db.version;
+  db.version = newVersion;
+  req.result = db;
+  const ev = { target: req, oldVersion: oldVersion, newVersion: newVersion };
+  if (typeof req.onupgradeneeded === 'function') req.onupgradeneeded(ev);
+  db._conns += 1;
+  fireSuccess(req, db);
+}
+
 function createDatabase(name, version, opts) {
   const o = opts || {};
   const db = {
@@ -121,6 +181,10 @@ function createDatabase(name, version, opts) {
     version: version,
     opts: o,
     stores: new Map(),
+    // 打开中的连接数：close() 递减；版本升级必须先等到 0（浏览器 blocked 语义）
+    _conns: 0,
+    // 因旧连接未关闭而挂起的升级请求（[{req, version}]）
+    _pendingOpen: [],
     objectStoreNames: {
       contains(n) { return db.stores.has(n); },
       get length() { return db.stores.size; },
@@ -146,7 +210,15 @@ function createDatabase(name, version, opts) {
     },
     deleteObjectStore(n) { db.stores.delete(n); },
     transaction(names, mode) { return createTransaction(db, names, mode); },
-    close() { /* 内存库无需释放句柄 */ }
+    close() {
+      if (db._conns > 0) db._conns -= 1;
+      // 旧连接让路后，挂起的升级可以继续（blocked → 升级）
+      if (db._conns === 0 && db._pendingOpen.length) {
+        const next = db._pendingOpen.shift();
+        db._pendingOpen.length = 0;
+        finishUpgrade(db, next.req, next.version);
+      }
+    }
   };
   return db;
 }
@@ -267,12 +339,30 @@ function createTransaction(db, names, mode) {
         fireSuccess(req, readAll(query));
         return req;
       },
-      getAllKeys() { const req = makeRequest(); lastRequest = req; fireSuccess(req, Array.from(meta.records.keys()).sort(compareKeys)); return req; },
-      count() { const req = makeRequest(); lastRequest = req; fireSuccess(req, meta.records.size); return req; },
+      getAllKeys(query) {
+        const req = makeRequest(); lastRequest = req;
+        const keys = Array.from(meta.records.keys()).sort(compareKeys);
+        fireSuccess(req, isKeyRange(query) ? keys.filter((k) => keyInRange(query, k)) : keys);
+        return req;
+      },
+      count(query) {
+        const req = makeRequest(); lastRequest = req;
+        const n = isKeyRange(query)
+          ? Array.from(meta.records.keys()).filter((k) => keyInRange(query, k)).length
+          : meta.records.size;
+        fireSuccess(req, n);
+        return req;
+      },
       delete(key) {
         return request((req) => {
-          remember(storeName, key);
-          if (meta.records.has(key)) { meta.bytes -= recordBytes(key, meta.records.get(key)); meta.records.delete(key); }
+          const keys = isKeyRange(key)
+            ? Array.from(meta.records.keys()).filter((k) => keyInRange(key, k))
+            : (meta.records.has(key) ? [key] : []);
+          keys.forEach((k) => {
+            remember(storeName, k);
+            meta.bytes -= recordBytes(k, meta.records.get(k));
+            meta.records.delete(k);
+          });
           fireSuccess(req, undefined);
         });
       },
@@ -293,19 +383,28 @@ function createTransaction(db, names, mode) {
             const req = makeRequest();
             lastRequest = req;
             const out = [];
+            const ranged = isKeyRange(query);
+            if (ranged && opts.stats) opts.stats.rangeReads += 1;
             meta.records.forEach((value) => {
               const ik = valueAtPath(value, idx.keyPath);
-              if (query === undefined || query === null || compareKeys(ik, query) === 0) out.push(cloneValue(value));
+              if (query === undefined || query === null) { out.push(cloneValue(value)); return; }
+              if (ranged) { if (keyInRange(query, ik)) out.push(cloneValue(value)); return; }
+              if (compareKeys(ik, query) === 0) out.push(cloneValue(value));
             });
             out.sort((a, b) => compareKeys(valueAtPath(a, idx.keyPath), valueAtPath(b, idx.keyPath)));
             fireSuccess(req, out);
             return req;
           },
-          getAllKeys() {
+          getAllKeys(query) {
             const req = makeRequest();
             lastRequest = req;
             const out = [];
-            meta.records.forEach((value) => out.push(valueAtPath(value, idx.keyPath)));
+            const ranged = isKeyRange(query);
+            if (ranged && opts.stats) opts.stats.rangeReads += 1;
+            meta.records.forEach((value) => {
+              const ik = valueAtPath(value, idx.keyPath);
+              if (query === undefined || query === null || (ranged ? keyInRange(query, ik) : compareKeys(ik, query) === 0)) out.push(ik);
+            });
             out.sort(compareKeys);
             fireSuccess(req, out);
             return req;
@@ -341,8 +440,12 @@ function createTransaction(db, names, mode) {
     }
     function readAll(query) {
       const out = [];
+      const ranged = isKeyRange(query);
+      if (ranged && opts.stats) opts.stats.rangeReads += 1;
       meta.records.forEach((v, k) => {
-        if (query === undefined || query === null || compareKeys(k, query) === 0) out.push([k, cloneValue(v)]);
+        if (query === undefined || query === null) { out.push([k, cloneValue(v)]); return; }
+        if (ranged) { if (keyInRange(query, k)) out.push([k, cloneValue(v)]); return; }
+        if (compareKeys(k, query) === 0) out.push([k, cloneValue(v)]);
       });
       out.sort((a, b) => compareKeys(a[0], b[0]));
       return out.map((p) => p[1]);
@@ -364,7 +467,12 @@ function createTransaction(db, names, mode) {
 export function createMemoryIDB(opts) {
   const o = opts || {};
   const databases = new Map();
+  // 观测计数器：证明生产区间读快路径真的被执行（不是「返回值对」就算过）
+  const stats = { rangeReads: 0, versionChange: 0, blocked: 0 };
+  const dbOpts = Object.assign({}, o, { stats: stats });
   const factory = {
+    /** 观测读数快照（rangeReads：区间读次数；versionChange/blocked：事件派发次数） */
+    stats() { return Object.assign({}, stats); },
     /**
      * 当前库内记录的字节估算（写入时增量维护，估计时零扫描）。
      * 供测试 harness 的 `navigator.storage.estimate` 替身读取；口径与应用
@@ -379,20 +487,43 @@ export function createMemoryIDB(opts) {
       const req = makeRequest();
       const v = version == null ? 1 : Number(version);
       queueMicrotask(() => {
-        let db = databases.get(name);
+        const db = databases.get(name);
         if (db && v < db.version) {
           fireError(req, domError('VersionError', '请求版本 ' + v + ' 低于已存在版本 ' + db.version));
           return;
         }
-        const isNew = !db;
-        const oldVersion = db ? db.version : 0;
-        if (!db) { db = createDatabase(name, v, o); databases.set(name, db); }
-        req.result = db;
-        if (isNew || v > oldVersion) {
-          db.version = v;
-          const ev = { target: req, oldVersion: oldVersion, newVersion: v };
+        if (!db) {
+          const fresh = createDatabase(name, v, dbOpts);
+          databases.set(name, fresh);
+          req.result = fresh;
+          const ev = { target: req, oldVersion: 0, newVersion: v };
           if (typeof req.onupgradeneeded === 'function') req.onupgradeneeded(ev);
+          fresh._conns += 1;
+          fireSuccess(req, fresh);
+          return;
         }
+        if (v > db.version) {
+          // 浏览器语义：先通知现有连接让路（onversionchange），全部关闭后才升级；
+          // 仍有连接不让路 → 派发 blocked 并挂起，等 close() 后继续（见 db.close）。
+          const openCount = db._conns;
+          for (let i = 0; i < openCount; i++) {
+            stats.versionChange += 1;
+            if (typeof db.onversionchange === 'function') {
+              db.onversionchange({ target: db, oldVersion: db.version, newVersion: v });
+            }
+          }
+          if (db._conns > 0) {
+            stats.blocked += 1;
+            db._pendingOpen.push({ req: req, version: v });
+            if (typeof req.onblocked === 'function') {
+              req.onblocked({ target: req, oldVersion: db.version, newVersion: v });
+            }
+            return;
+          }
+          finishUpgrade(db, req, v);
+          return;
+        }
+        db._conns += 1;
         fireSuccess(req, db);
       });
       return req;

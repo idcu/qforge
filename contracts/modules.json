@@ -185,7 +185,9 @@
       "keeps": [
         "QB.normalizeAnswer",
         "QB.normalizeLetters",
-        "QB.parseBoolean"
+        "QB.parseBoolean",
+        "QB.searchKey",
+        "QB.searchText"
       ]
     },
     {

@@ -114,16 +114,23 @@
 
   /** 存入图片（内容寻址去重），返回 id */
   async function put(bytes, mime) {
-    return lib().put(asBytes(bytes), { mime: String(mime || 'application/octet-stream') });
+    await ensureTrack();
+    const id = await lib().put(asBytes(bytes), { mime: String(mime || 'application/octet-stream') });
+    noteWritten([id]);
+    return id;
   }
 
   /** 批量存入（恢复/导入），保留显式 id；返回去重后的全部 id */
   async function putEntries(entries) {
+    const list = (entries || []).filter((e) => e && e.id);
+    // 无资产时不触碰驱动（也避免为一次空导入开启 IndexedDB）
+    if (!list.length) return [];
+    await ensureTrack();
     const ids = [];
-    for (const e of (entries || [])) {
-      if (!e || !e.id) continue;
+    for (const e of list) {
       ids.push(await lib().putWithId(e.id, asBytes(e.bytes), { mime: e.mime || 'application/octet-stream' }));
     }
+    noteWritten(ids);
     return ids;
   }
 
@@ -157,6 +164,51 @@
   async function remove(id) { return lib().remove(id); }
   async function clear() { return lib().clear(); }
 
+  /* ---------------- 导入期资产追踪（P1-12） ----------------
+   * 导入器在「解析」阶段就写资产，但题目可能因致命校验/容量/重复跳过/用户取消而不落库，
+   * 于是这些图片变成谁也看不见、却仍占配额的孤儿。这里按一次解析记账：
+   *   startTracking() → 解析器内部 put/putEntries → endTrack()/endTrack(true)（回收）。
+   * 只认「导入前不存在」的 id：内容寻址去重命中（导入前就有）的资产一律不算新建，绝不动。
+   */
+  let tracking = false;
+  let trackState = null;
+
+  /** 开始一次导入解析的资产追踪（由导入器注册表在调用解析器前开启） */
+  function startTracking() {
+    tracking = true;
+    trackState = null;
+  }
+
+  /** 首次真正写入时拍快照：记下「导入前已存在」的 id，用于区分新建与去重命中 */
+  async function ensureTrack() {
+    if (!tracking || trackState) return;
+    trackState = { before: new Set(await lib().ids()), written: new Set() };
+  }
+
+  function noteWritten(list) {
+    if (!trackState) return;
+    (list || []).forEach((id) => { if (id) trackState.written.add(id); });
+  }
+
+  /**
+   * 结束追踪，返回本次**新建**的资产 id（导入前已存在的内容寻址资产不算）。
+   * @param {boolean} [release] true = 顺手删除这些新建资产（解析失败/结果未落库时回收孤儿）
+   * @returns {Promise<string[]>}
+   */
+  async function endTrack(release) {
+    const st = trackState;
+    tracking = false;
+    trackState = null;
+    if (!st) return [];
+    const created = Array.from(st.written).filter((id) => !st.before.has(id));
+    if (release) {
+      for (const id of created) {
+        try { await lib().remove(id); } catch (e) { /* 回收失败不阻断：下次孤儿清理兜底 */ }
+      }
+    }
+    return created;
+  }
+
   /**
    * 清理未被任何题目文本引用的孤儿图片（调用方需先扫描全量题目给出引用集）
    * @returns {string[]} 被删除的 id
@@ -173,6 +225,7 @@
     DB_NAME, STORE,
     idFor, extOfMime, mimeOfExt,
     memoryDriver, useDriver,
-    put, putEntries, get, getMap, allEntries, ids, remove, clear, removeOrphans
+    put, putEntries, get, getMap, allEntries, ids, remove, clear, removeOrphans,
+    startTracking, endTrack
   };
 })(window);

@@ -29,6 +29,14 @@
     return !!(QB.Store && typeof QB.Store.isBootstrap === 'function' && QB.Store.isBootstrap(key));
   }
 
+  /* ---------------- LS 落盘失败的自动重试策略（M-17） ----------------
+   * 以前 `_scheduleFlush` 失败后按固定 WRITE_DELAY 无限重排：配额已满时每 200ms
+   * 空转一次，既刷屏也不收敛。这里改成指数退避 + 次数上限，超过上限就停止自动重试，
+   * 数据仍留在待写队列里，由下一次用户写入 / forceSync / 卸载冲刷再试。
+   * 上限默认值可按测试覆盖（`Storage.__retryPolicy`），不影响产品行为。
+   */
+  const RETRY_POLICY = { base: WRITE_DELAY, maxDelay: 5000, limit: 6 };
+
   /* ---------------- 跨标签变更信号（P1-4a） ----------------
    * 其他标签写入后的外部变更只同步本页缓存；上层（如 DB.loadQuestions）另有读缓存，
    * 需要「题目/题库已变更」信号才能失效。同轮多键合并为一次回调，避免批量导入时信号风暴。
@@ -112,13 +120,40 @@
   }
   QB.NotHydratedError = NotHydratedError;
 
+  /**
+   * 本地原文解析失败（M-19，公共类型）。
+   * 以前 `JSON.parse` 失败只 console.warn 后返回默认值，上层看到的是「这个键没有数据」，
+   * 与「题库空了」不可区分。现在把「原文存在但读不懂」变成带键名/原文长度的明确信号，
+   * 走独立通道（`onReadError`），不混进写失败的「存储已满」提示。
+   */
+  class StorageParseError extends Error {
+    constructor(key, rawLength, cause) {
+      super('本地数据无法解析：key=' + key + '（原文 ' + rawLength + ' 字符），该条读取已跳过');
+      this.name = 'StorageParseError';
+      this.code = 'STORAGE_PARSE_FAILED';
+      this.key = String(key);
+      this.rawLength = rawLength;
+      if (cause) this.cause = cause;
+    }
+  }
+  QB.StorageParseError = StorageParseError;
+
+  /** 读解析失败订阅者（与写失败通道分开，避免「数据损坏」被报成「存储已满」） */
+  const readErrorListeners = new Set();
+
   const Storage = {
     NotHydratedError: NotHydratedError,
+    StorageParseError: StorageParseError,
     /**
      * 测试/开发期严格守卫（默认关闭）：开启后 `get/getFresh/keys` 命中未水合库同样抛
      * NotHydratedError。默认 false 时既有宽松语义逐字不变（未水合库仍返回 defaultValue）。
      */
     __strictReads: false,
+    /**
+     * LS 落盘失败的重试策略（测试可覆盖：base/maxDelay/limit）。
+     * 产品默认值见文件顶部 RETRY_POLICY，归一后写入此对象。
+     */
+    __retryPolicy: { base: RETRY_POLICY.base, maxDelay: RETRY_POLICY.maxDelay, limit: RETRY_POLICY.limit },
     _cache: new Map(),
     /**
      * 复习状态二级缓存：物理块键 → `{hash: state}`（启动水合不再展开成 50k 逻辑键）。
@@ -160,6 +195,11 @@
     _qShards: null,
     _timer: null,
     _errorListeners: [],
+    /** 最近一次读解析失败（StorageParseError）与累计次数：可诊断信号，不再是「键不存在」 */
+    lastParseError: null,
+    parseFailures: 0,
+    /** LS 自动重试的连续失败次数（成功即复位；达到 __retryPolicy.limit 后停止自动重试） */
+    _writeFailStreak: 0,
     _mergeHooks: [],
     /**
      * 迁移执行器端口（T06）：Storage 属于 L1，不得反向引用 L2 的 migrate.js。
@@ -761,6 +801,71 @@
     },
 
     /**
+     * 「写前重读 / 写后回读」的**真读盘**版本（H-01 修复的唯一读入口）。
+     *
+     * `getFresh` 在 IDB 模式下读的是本页 `_cache`/`_pending`（同步 API 的既有语义），因此
+     * 分片 append/update/remove 的「写后回读校验 + 冲突重试」比较的是同一份内存数据，恒真。
+     * 本方法在 IDB 模式下**真正发出一次 IDB 读**（`Store.readLogicalMany`），并在读前 flush
+     * 本页待写，保证「自己刚写的」与「别的标签刚写的」都能被看到。
+     * LS 模式与同步实现等价（本来就直读磁盘原文）。
+     * @param {string} key
+     * @param {*} defaultValue 缺失时返回（不回退缓存，缺失即缺失）
+     */
+    async readBack(key, defaultValue) {
+      const S = QB.Store;
+      // 真读盘需要「IDB 模式 + IDB 后端确实可用」两个条件同时成立；否则退回磁盘原文读取
+      // （不改语义：不拿缓存冒充磁盘，只是换一种直读源）
+      if (!this._isIdb() || !S || !S.available || typeof S.readLogicalMany !== 'function') {
+        return this._freshValue(key, defaultValue);
+      }
+      // 读前先把本页待写落盘，否则「自己刚写的」会被自己的读回判成丢失
+      if (this._pending.size || this._ops.size) await this.flush();
+      let values;
+      try {
+        values = await S.readLogicalMany([key]);
+      } catch (e) {
+        // 读失败 ≠ 删除：保留本页缓存并上报（与跨标签合并同口径）
+        this._notifyError(e);
+        throw e;
+      }
+      const beforeVisible = this._logicalKeyVisible(key);
+      const v = values[key];
+      this._pending.delete(key);
+      this._pendingStr.delete(key);
+      this._charLens.delete(key);
+      if (v === undefined) {
+        this._cache.delete(key);
+        this._chunkForget(key);
+      } else {
+        this._cache.set(key, v);
+      }
+      if (beforeVisible !== this._logicalKeyVisible(key)) this._invalidateKeys();
+      return v === undefined ? defaultValue : v;
+    },
+
+    /** `readBack` 的作用域版本（未水合库仍抛 `NotHydratedError`，规则与 `getScoped*` 一致） */
+    readBackScoped(key, bankId, defaultValue) {
+      const id = bankId == null ? null : String(bankId);
+      const owner = bankOfKey(key);
+      if (id === null) {
+        if (owner !== null) {
+          throw new TypeError('Storage.readBackScoped：键 ' + key + ' 属于题库 ' + owner + '，全局读取必须传 null 且只能用全局键');
+        }
+      } else {
+        if (owner === null || owner === '') {
+          throw new TypeError('Storage.readBackScoped：键 ' + key + ' 不是可识别的题库作用域键，不能按 bankId=' + id + ' 读取');
+        }
+        if (owner !== id) {
+          throw new TypeError('Storage.readBackScoped：键归属题库 ' + owner + '，与传入 bankId=' + id + ' 不一致');
+        }
+        if (this._hydratedBanks !== null && !this.isBankHydrated(id)) {
+          throw new NotHydratedError(id, key, 'readBackScoped 要求目标库已水合');
+        }
+      }
+      return this.readBack(key, defaultValue);
+    },
+
+    /**
      * 分阶段水合下「本就可见」的指示键读取（C 步骤4，B5 专用）。
      * `reviewMeta`/`reviewRev` 在非当前库也保留在同步视图中（见 ARCHITECTURE §4.21），
      * 启动期的 `convertMetaLayouts` 需要据此判断未水合库是否仍带 v3 清单。
@@ -1286,27 +1391,54 @@
       this._errorListeners.forEach((fn) => { try { fn(e); } catch (_) { /* 忽略监听器异常 */ } });
     },
 
-    /** LS 模式：一次真实落盘（抛错方决定提示）；成功清空待写队列 */
+    /** 读解析失败：单独记录 + 单独通道，不与写失败（配额）混淆 */
+    _notifyReadError(e) {
+      this.lastParseError = e;
+      this.parseFailures += 1;
+      readErrorListeners.forEach((fn) => { try { fn(e); } catch (_) { /* 忽略监听器异常 */ } });
+    },
+
+    /**
+     * LS 模式：一次真实落盘（抛错方决定提示）。
+     * M-16：多键写入中途失败时，已落盘的键**逐键出队**并记进 `error.storagePartial`，
+     * 未落盘的键留在待写队列等待重试——「部分失败」因此是显式事实，而不是
+     * 「内存说写了、磁盘只写了一半、重试又把全部重写一遍」。
+     */
     _writeNow() {
       if (this._awaiting) return; // F2：等待迁移期间不写 LS（切换后统一补写 IDB）
       if (!this._pending.size) return;
       const snapshot = Array.from(this._pending.entries());
+      const committed = [];
+      let failedKey = null;
       try {
         snapshot.forEach(([key, value]) => {
           // setSync / set（计费就绪时）已提前序列化（_pendingStr）→ 直接复用；
           // 仅计费未就绪的防抖 set 才需要在这里序列化
           let str = this._pendingStr.get(key);
           if (typeof str !== 'string') str = JSON.stringify(value);
+          failedKey = key;
           global.localStorage.setItem(fullKeyOf(key), str);
           if (typeof str === 'string') this._charLens.set(key, str.length);
           else this._charLens.delete(key);
           this._pendingStr.delete(key);
+          this._pending.delete(key);
+          committed.push(key);
         });
-        snapshot.forEach(([key]) => this._pending.delete(key));
+        this._writeFailStreak = 0; // 一次干净落盘即复位退避计数
       } catch (e) {
-        // 落盘失败：待写队列保留（下次重试），错误可观测并上抛，不假装成功
-        this._notifyError(e);
-        throw e;
+        const err = e && typeof e === 'object' ? e : new Error('LocalStorage 写入失败：' + String(e));
+        err.storagePartial = {
+          committed: committed.slice(),
+          failedKey: failedKey,
+          remaining: Array.from(this._pending.keys())
+        };
+        if (committed.length) {
+          console.warn('[Storage] 多键写入部分失败：已落盘 ' + committed.length +
+            ' 个键、待重试 ' + this._pending.size + ' 个键（首个失败键=' + failedKey + '）', err);
+        }
+        // 落盘失败：未落盘的键保留在待写队列（下次重试），错误可观测并上抛，不假装成功
+        this._notifyError(err);
+        throw err;
       }
     },
 
@@ -1478,18 +1610,31 @@
       return true;
     },
 
-    _scheduleFlush() {
+    _scheduleFlush(delay) {
       if (this._isIdb() || this._awaiting) return;
       if (this._timer) return;
+      const policy = this.__retryPolicy || RETRY_POLICY;
+      const wait = typeof delay === 'number' ? delay : (policy.base || WRITE_DELAY);
       this._timer = setTimeout(() => {
         this._timer = null;
         try {
           this._writeNow();
+          this._writeFailStreak = 0;
         } catch (e) {
-          console.error('[Storage] 写入失败（配额不足？），数据保留在内存待重试：', e);
-          this._scheduleFlush();
+          this._writeFailStreak += 1;
+          const limit = policy.limit || RETRY_POLICY.limit;
+          if (this._writeFailStreak >= limit) {
+            // 到上限不再自动重排：待写数据仍在队列里，下一次用户写入 / forceSync 会再试，
+            // 避免配额已满时每 200ms 空转刷屏（错误已经由 onError 通知过一次）。
+            console.error('[Storage] 连续 ' + this._writeFailStreak + ' 次落盘失败，暂停自动重试；' +
+              '待写数据保留在内存（' + this._pending.size + ' 个键），下次写入或强制落盘会再试：', e);
+            return;
+          }
+          const next = Math.min((policy.base || WRITE_DELAY) * Math.pow(2, this._writeFailStreak), policy.maxDelay || RETRY_POLICY.maxDelay);
+          console.warn('[Storage] 落盘失败，' + next + 'ms 后重试（第 ' + this._writeFailStreak + ' 次）', e);
+          this._scheduleFlush(next);
         }
-      }, WRITE_DELAY);
+      }, wait);
     },
 
     _cancelSchedule() {
@@ -1516,6 +1661,17 @@
      */
     onWriteError(fn) {
       return this.onError(fn);
+    },
+
+    /**
+     * 订阅「本地原文无法解析」（与 onError 的写失败通道分开）。
+     * 回调收到 `StorageParseError`（含 key / rawLength / code=STORAGE_PARSE_FAILED）。
+     * @param {(e:StorageParseError)=>void} fn
+     * @returns {()=>void} 退订函数
+     */
+    onReadError(fn) {
+      readErrorListeners.add(fn);
+      return () => { readErrorListeners.delete(fn); };
     },
 
     /**
@@ -1667,7 +1823,10 @@
         raw = global.localStorage.getItem(fullKeyOf(key));
         value = raw === null ? undefined : JSON.parse(raw);
       } catch (e) {
-        console.warn('[Storage] 读取失败 key=' + key, e);
+        // M-19：原文存在但读不懂 ≠ 键不存在。给出可诊断信号（key/原文长度/错误类型），
+        // 否则上层看到的是「空题库」，用户与日志都无法分辨数据损坏。
+        if (raw !== null && raw !== undefined) this._notifyReadError(new StorageParseError(key, String(raw).length, e));
+        else console.warn('[Storage] 读取失败 key=' + key, e);
         value = undefined;
       }
       // 缓存/待写已在上面排除：LS 模式下「变更前可见性」等价于磁盘实键存在
@@ -1731,6 +1890,7 @@
         raw = global.localStorage.getItem(fullKeyOf(key));
         value = raw === null ? undefined : JSON.parse(raw);
       } catch (e) {
+        if (raw !== null && raw !== undefined) this._notifyReadError(new StorageParseError(key, String(raw).length, e));
         this._cache.delete(key);
         this._charLens.delete(key);
         value = undefined;

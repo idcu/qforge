@@ -88,6 +88,34 @@ function codeOnly(src) {
   return out;
 }
 
+/**
+ * 找出代码里对某个 `QB.<sym>` 的全部引用写法（M-15：点号不是唯一入口）：
+ *   1. 点号：`QB.Backup`
+ *   2. 下标：`QB['Backup']` / `QB["Backup"]`
+ *   3. 解构：`const { Backup } = QB` / `const { Backup: b } = QB`
+ * 返回 [{index}]，行号由调用方按 index 计算。
+ */
+function symRefs(code, sym) {
+  const out = [];
+  const esc = sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [
+    new RegExp('\\bQB\\s*\\.\\s*' + esc + '\\b', 'g'),
+    new RegExp('\\bQB\\s*\\[\\s*[\'"]' + esc + '[\'"]\\s*\\]', 'g')
+  ];
+  patterns.forEach((re) => {
+    let m;
+    while ((m = re.exec(code)) !== null) out.push({ index: m.index });
+  });
+  const des = /\{([^{}]*)\}\s*=\s*QB\b/g;
+  let d;
+  while ((d = des.exec(code)) !== null) {
+    const keys = d[1].split(',').map((s) => s.trim()).filter(Boolean)
+      .map((s) => s.replace(/^\.\.\./, '').split(/[:=]/)[0].trim());
+    if (keys.indexOf(sym) >= 0) out.push({ index: d.index });
+  }
+  return out;
+}
+
 /** 返回 [{file, line, name, why}]（空数组 = 通过） */
 function scan(sources) {
   const hits = [];
@@ -95,15 +123,14 @@ function scan(sources) {
   for (const [file, src] of sources) {
     const code = codeOnly(src);
     FORBIDDEN.forEach(({ name, why }) => {
-      const re = new RegExp(name.replace(/\./g, '\\.') + '\\b', 'g');
-      let m;
-      while ((m = re.exec(code)) !== null) {
-        const line = code.slice(0, m.index).split('\n').length;
+      const sym = name.replace(/^QB\./, '');
+      symRefs(code, sym).forEach(({ index }) => {
+        const line = code.slice(0, index).split('\n').length;
         const key = file + ':' + line + ':' + name;
-        if (seen.has(key)) continue; // 同一行多次出现只报一次，避免刷屏
+        if (seen.has(key)) return; // 同一行多次出现只报一次，避免刷屏
         seen.add(key);
         hits.push({ file, line, name, why });
-      }
+      });
     });
   }
   return hits;
@@ -130,6 +157,18 @@ if (process.argv.includes('--selftest')) {
     {
       name: '注释不掩盖同一行的真实引用',
       hit: () => scan([['fake-data.js', 'const x = QB.Backup; // 说明\n']]).length > 0
+    },
+    {
+      name: '下标写法 QB["Backup"] 不得绕过点号扫描（M-15）',
+      hit: () => scan([['fake-data.js', 'const d = QB["Backup"].readAllData();\n']]).length > 0
+    },
+    {
+      name: '解构写法 const { Backup } = QB 不得绕过（M-15）',
+      hit: () => scan([['fake-data.js', 'const { Backup: b, UIRenderer } = QB;\n']]).length >= 2
+    },
+    {
+      name: '对非 QB 对象解构同名键不得误报',
+      hit: () => scan([['fake-data.js', 'const { Backup } = other;\n']]).length === 0
     }
   ];
   let caught = 0;

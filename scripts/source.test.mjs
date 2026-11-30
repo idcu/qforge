@@ -84,6 +84,91 @@ section('大小上限 8MB');
   ok(threw2, '实际内容超限拒绝');
 }
 
+section('流式读取：8MB 上限在读满前中止（L-06）');
+{
+  const MB = 1024 * 1024;
+  /** 分块响应体替身：按 plan 逐块给出，记录读取次数与是否被取消 */
+  function makeStream(plan) {
+    const state = { readCalls: 0, cancelled: false, sent: 0 };
+    const body = {
+      getReader() {
+        return {
+          async read() {
+            state.readCalls++;
+            if (state.cancelled || state.sent >= plan.length) return { done: true, value: undefined };
+            return { done: false, value: plan[state.sent++] };
+          },
+          async cancel() { state.cancelled = true; },
+          releaseLock() {}
+        };
+      }
+    };
+    return { body: body, state: state };
+  }
+  const resOf = (body, declared) => ({
+    ok: true, status: 200, body: body,
+    headers: { get: (k) => (k === 'content-length' ? declared : null) }
+  });
+  const grab = async (url, res) => {
+    try { await S.fetchSnapshot(url, { loader: async () => res }); return { ok: true, msg: '' }; }
+    catch (e) { return { ok: false, msg: e.message }; }
+  };
+  /** 成功路径的快照：异常收敛成 { error }，让后面的断言继续跑而不是整包崩掉 */
+  const snapOf = async (url, res) => {
+    try { return await S.fetchSnapshot(url, { loader: async () => res }); }
+    catch (e) { return { error: e.message }; }
+  };
+
+  // 1) 声明超限：一个字节都不该读（上限在读取前判断）
+  const s1 = makeStream([new Uint8Array(MB).fill(120), new Uint8Array(MB).fill(120)]);
+  const r1 = await grab('https://example.com/declared.json', resOf(s1.body, String(S.URL_LIMIT_BYTES + 1)));
+  ok(!r1.ok && /8MB/.test(r1.msg), 'Content-Length 超限直接拒绝（不读响应体）');
+  eq(s1.state.readCalls, 0, '声明超限时读取次数为 0（上限在读取前判断）');
+
+  // 2) 无 Content-Length：100MB 的流读到 8MB 就中止，不把整包读完
+  const plan = Array.from({ length: 100 }, () => new Uint8Array(MB).fill(120));
+  const s2 = makeStream(plan);
+  const r2 = await grab('https://example.com/big-stream.json', resOf(s2.body, null));
+  ok(!r2.ok && /8MB/.test(r2.msg), '无 Content-Length 时按块累计越限拒绝');
+  ok(/已读取/.test(r2.msg), '错误信息说明已读取多少后中止（实测「' + r2.msg + '」）');
+  ok(s2.state.cancelled, '越限后主动 cancel 响应体（不再继续下载）');
+  ok(s2.state.readCalls <= 9 && s2.state.readCalls < plan.length,
+    '在 8MB 附近停止（读取 ' + s2.state.readCalls + '/100 块）');
+
+  // 3) 限内文本流：分块边界切开多字节字符也必须解码正确
+  const text = '题库：中文🙂'.repeat(200);
+  const encoded = new TextEncoder().encode(text);
+  const textChunks = [];
+  for (let i = 0; i < encoded.length; i += 7) textChunks.push(encoded.slice(i, i + 7));
+  const s3 = makeStream(textChunks);
+  const snap3 = await snapOf('https://example.com/split.json', resOf(s3.body, null));
+  ok(snap3.text === text, '跨块多字节字符解码无误（' + textChunks.length + ' 块）');
+  eq(snap3.checksum, S.checksumText(text), '流式文本 checksum 与整段文本一致');
+
+  // 4) 限内二进制流：拼接后的字节必须与原字节一致
+  const bin = new Uint8Array(3 * MB + 17);
+  for (let i = 0; i < bin.length; i++) bin[i] = i % 251;
+  const binChunks = [];
+  for (let i = 0; i < bin.length; i += 64 * 1024) binChunks.push(bin.slice(i, i + 64 * 1024));
+  const s4 = makeStream(binChunks);
+  const snap4 = await snapOf('https://example.com/a.xlsx', resOf(s4.body, null));
+  eq(snap4.arrayBuffer ? snap4.arrayBuffer.byteLength : -1, bin.length, '二进制流快照长度一致（' + binChunks.length + ' 块）');
+  eq(snap4.checksum, S.checksumBytes(bin.buffer), '二进制流 checksum 与整段字节一致');
+
+  // 5) 二进制流越限同样中止
+  const s5 = makeStream(plan);
+  const r5 = await grab('https://example.com/big.xlsx', resOf(s5.body, null));
+  ok(!r5.ok && /8MB/.test(r5.msg) && s5.state.cancelled, '二进制流越限中止并 cancel');
+
+  // 6) 没有 body 的替身走回退路径：整包读后仍要判上限
+  const fallback = {
+    ok: true, status: 200, headers: { get: () => null },
+    arrayBuffer: async () => new ArrayBuffer(S.URL_LIMIT_BYTES + 1)
+  };
+  const r6 = await grab('https://example.com/fallback.xlsx', fallback);
+  ok(!r6.ok && /8MB/.test(r6.msg), '无 body 时回退整包读，超限仍拒绝');
+}
+
 section('HTTP 错误与超时');
 {
   const errLoader = async () => ({ ok: false, status: 404 });

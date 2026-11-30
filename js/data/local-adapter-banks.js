@@ -63,9 +63,6 @@
     },
     async remove(id, options) {
       const cascade = !options || options.cascade !== false;
-      const list = (await banks.list()).filter((b) => b.id !== id);
-      Storage.setSync(K.banks, list);
-      Core.invalidateSchedCache(id); // C019：删库后丢弃该库调度缓存
       if (cascade) {
         // 分阶段水合（Phase 0 批次2）：级联删除按库枚举键（分片/复习状态），先确保该库可见；
         // 否则删除非当前库只会清掉元数据，题目与复习状态成为孤儿（占用空间且不随库删除）。
@@ -78,8 +75,14 @@
             await Storage.ensureQuestionsFull(id);
           }
         }
+        // M-03：先级联、后删元数据（原先顺序相反）。级联任一步失败时，若元数据已经删掉，
+        // 题库会从列表里消失、而题目/复习状态仍留在盘上——用户既看不到也删不掉（不可见孤儿）。
+        // 级联各步都是幂等删除（删已删的键是 no-op），所以失败后重试不会重复扣减或留下半态。
         handleCascade(id); // 级联清理由唯一入口负责（见下方 cascadeDelete）
       }
+      const list = (await banks.list()).filter((b) => b.id !== id);
+      Storage.setSync(K.banks, list);
+      Core.invalidateSchedCache(id); // C019：删库后丢弃该库调度缓存
     }
   };
 

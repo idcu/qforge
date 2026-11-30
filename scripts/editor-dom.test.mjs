@@ -169,6 +169,111 @@ const bank = await QB.DB.banks.create({ name: 'DOM 编辑器库' });
   ok(toasts.some((t) => t.indexOf('题目已新增') >= 0), '保存成功有 toast');
 }
 
+/* ================= 删除选项与答案重映射（L-07） ================= */
+section('删除选项不误清答案（L-07）');
+{
+  /** 渲染出的正确项字母（按 checked 标记取） */
+  const checkedLetters = (html) => [...String(html).matchAll(
+    /data-qe="correct" value="([A-Z])"[^>]*checked/g)].map((m) => m[1]);
+  /** × 按钮的点击目标：closest 同时服务于 opt-del 与所属行 */
+  const delTarget = (row) => ({
+    closest(sel) {
+      if (sel === '[data-qe="opt-del"]') return this;
+      if (sel === '.qe-optrow') return row;
+      return null;
+    }
+  });
+  const multiRow = (text, checked) => optionRow(text, checked);
+
+  /** 打开一道「多选 A、C」的题：3 行选项，answer='AC' */
+  function openMulti() {
+    const modal = el();
+    const answerbox = el();
+    const rows = [multiRow('甲', true), multiRow('乙', false), multiRow('丙', true)];
+    // 真实 DOM 里 answerbox.querySelectorAll('.qe-optrow') 就是这些行，假 DOM 需要显式对齐
+    answerbox._qsa = { '.qe-optrow': rows };
+    modal._qs = {
+      '[data-qe="answerbox"]': answerbox,
+      '[data-qe="err"]': el(),
+      '[data-qe="type"]': el({ value: 'multi' }),
+      '[data-qe="img"]': el(),
+      '[data-qe="cancel"]': el(),
+      '[data-qe="save"]': el(),
+      '[data-qe="question"]': el({ value: '多选：选出正确的' }),
+      '[data-qe="analysis"]': el({ value: '' }),
+      '[data-qe="category"]': el({ value: '' }),
+      '[data-qe="difficulty"]': el({ value: '0' }),
+      '[data-qe="tags"]': el({ value: '' })
+    };
+    modal._qsa = { '[data-qe="options"] .qe-optrow': rows };
+    mountTarget = modal;
+    QB.QuestionEditor.openEditor(bank, {
+      type: 'multi', question: '多选：选出正确的',
+      options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }, { letter: 'C', text: '丙' }],
+      answer: 'AC', difficulty: 0, tags: []
+    });
+    eq(checkedLetters(openCalls[openCalls.length - 1]).join(''), 'AC', '初始表单勾选 A、C');
+    return { modal, answerbox, rows };
+  }
+
+  // 1) 删除未选中的干扰项（B，下标 1）：答案 A、C 必须保留，且字母重排为 A、B
+  {
+    const { modal, answerbox, rows } = openMulti();
+    answerbox.dispatch('click', { target: delTarget(rows[1]) });
+    modal._qsa['[data-qe="options"] .qe-optrow'] = [rows[0], rows[2]];
+    eq(checkedLetters(answerbox.innerHTML).join(''), 'AB', '删未选中项：答案重映射为 A、B（原 A、C）');
+    ok(answerbox.innerHTML.indexOf('请勾选正确答案') < 0, '删未选中项不触发「请勾选正确答案」');
+  }
+
+  // 2) 删除已选中的首项（A，下标 0）：答案 'AC' → 'B'（原 C 前移一位）
+  {
+    const { modal, answerbox, rows } = openMulti();
+    answerbox.dispatch('click', { target: delTarget(rows[0]) });
+    modal._qsa['[data-qe="options"] .qe-optrow'] = [rows[1], rows[2]];
+    eq(checkedLetters(answerbox.innerHTML).join(''), 'B', '删已选中项：答案重映射为 B');
+    ok(answerbox.innerHTML.indexOf('value="A" title="标记为正确项" checked') < 0, '被删选项的字母不再标记为正确');
+  }
+
+  // 3) 删除已选中的末项（C，下标 2）：答案只剩 'A'
+  {
+    const { modal, answerbox, rows } = openMulti();
+    answerbox.dispatch('click', { target: delTarget(rows[2]) });
+    modal._qsa['[data-qe="options"] .qe-optrow'] = [rows[0], rows[1]];
+    eq(checkedLetters(answerbox.innerHTML).join(''), 'A', '删已选中的末项：答案只剩 A');
+  }
+
+  // 4) 单选：删掉当前正确项后必须变为「未勾选」，不静默保留旧答案
+  {
+    const modal = el();
+    const answerbox = el();
+    const rows = [multiRow('对', true), multiRow('错A', false), multiRow('错B', false)];
+    answerbox._qsa = { '.qe-optrow': rows };
+    modal._qs = {
+      '[data-qe="answerbox"]': answerbox,
+      '[data-qe="err"]': el(),
+      '[data-qe="type"]': el({ value: 'single' }),
+      '[data-qe="img"]': el(),
+      '[data-qe="cancel"]': el(),
+      '[data-qe="save"]': el(),
+      '[data-qe="question"]': el({ value: '单选' }),
+      '[data-qe="analysis"]': el({ value: '' }),
+      '[data-qe="category"]': el({ value: '' }),
+      '[data-qe="difficulty"]': el({ value: '0' }),
+      '[data-qe="tags"]': el({ value: '' })
+    };
+    modal._qsa = { '[data-qe="options"] .qe-optrow': rows };
+    mountTarget = modal;
+    QB.QuestionEditor.openEditor(bank, {
+      type: 'single', question: '单选',
+      options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错A' }, { letter: 'C', text: '错B' }],
+      answer: 'A', difficulty: 0, tags: []
+    });
+    answerbox.dispatch('click', { target: delTarget(rows[0]) });
+    modal._qsa['[data-qe="options"] .qe-optrow'] = [rows[1], rows[2]];
+    eq(checkedLetters(answerbox.innerHTML).join(''), '', '单选删掉正确项后没有残留勾选（需重新选）');
+  }
+}
+
 /* ================= 图片资产路径 ================= */
 section('图片插入：📷 → Assets.put → 光标处 asset: 引用');
 {
@@ -375,6 +480,93 @@ section('题库管理器：列表 / 分页 / 筛选 / 批删 / 编辑路由');
   await done;
 
   globalThis.document = savedDocument;
+}
+
+/* ================= 保存防重入（M-12） ================= */
+section('保存防重入（M-12）：同一 tick 双击只落库一次');
+{
+  const bank2 = await QB.DB.banks.create({ name: '防重入库' });
+  const modal = el();
+  const errBox = el();
+  const saveBtn = el();
+  const fields = {
+    '[data-qe="question"]': el({ value: '防重入题干' }),
+    '[data-qe="analysis"]': el({ value: '' }),
+    '[data-qe="category"]': el({ value: '' }),
+    '[data-qe="difficulty"]': el({ value: '1' }),
+    '[data-qe="tags"]': el({ value: '' })
+  };
+  modal._qs = Object.assign({
+    '[data-qe="answerbox"]': el(),
+    '[data-qe="err"]': errBox,
+    '[data-qe="type"]': el({ value: 'single' }),
+    '[data-qe="img"]': el(),
+    '[data-qe="cancel"]': el(),
+    '[data-qe="save"]': saveBtn
+  }, fields);
+  modal._qsa = { '[data-qe="options"] .qe-optrow': [optionRow('甲', true), optionRow('乙', false)] };
+
+  mountTarget = modal;
+  QB.QuestionEditor.openEditor(bank2, null);
+  const before = (await QB.DB.questions.list(bank2.id, {})).total;
+  // 计数仓储层的 create 调用：双击的判定是「只发起一次写库」，不是「库里恰好一条」
+  //（同文题干可能被上层去重掩盖，只数行数会让负控失效）
+  const created = [];
+  const realCreate = QB.DB.questions.create;
+  QB.DB.questions.create = async (bankId, q) => { created.push(q.question); return realCreate.call(QB.DB.questions, bankId, q); };
+  // 双击：两次点击都发生在第一次 await 让出之前（真实的快速连点）
+  const p1 = saveBtn.onclick();
+  const p2 = saveBtn.onclick();
+  ok(saveBtn.disabled === true, '保存进行中保存按钮被禁用');
+  await Promise.all([p1, p2]);
+  eq(created.length, 1, '双击只发起 1 次写库');
+  eq((await QB.DB.questions.list(bank2.id, {})).total, before + 1, '双击只创建 1 题');
+  eq(saveBtn.disabled, false, '保存结束后按钮恢复可用');
+
+  // 校验失败也必须释放锁（否则用户改完再点保存会「点了没反应」）
+  fields['[data-qe="question"]'].value = '';
+  await saveBtn.onclick();
+  ok(errBox.textContent.indexOf('题干不能为空') >= 0, '空题干仍报校验错误');
+  eq(saveBtn.disabled, false, '校验失败后按钮恢复可用');
+  fields['[data-qe="question"]'].value = '防重入题干二';
+  await saveBtn.onclick();
+  eq(created.length, 2, '释放后再次保存会重新发起写库');
+  eq((await QB.DB.questions.list(bank2.id, {})).total, before + 2, '释放后再次保存仍能落库');
+  QB.DB.questions.create = realCreate;
+}
+
+{
+  const bank3 = await QB.DB.banks.create({ name: '材料题防重入库' });
+  const modal = el();
+  const saveBtn = el();
+  modal._qs = {
+    '[data-me="children"]': el(),
+    '[data-me="err"]': el(),
+    '[data-me="material"]': el({ value: '共享材料' }),
+    '[data-me="question"]': el({ value: '总题干' }),
+    '[data-me="analysis"]': el({ value: '' }),
+    '[data-me="category"]': el({ value: '' }),
+    '[data-me="difficulty"]': el({ value: '2' }),
+    '[data-me="tags"]': el({ value: '' }),
+    '[data-me="cancel"]': el(),
+    '[data-me="save"]': saveBtn,
+    '[data-me="img"]': el(),
+    '[data-me="add-child"]': el()
+  };
+  modal._qsa = { '[data-cc-card]': [childCard('single', '小问一', '甲'), childCard('judge', '小问二')] };
+
+  mountTarget = modal;
+  QB.QuestionEditor.openMaterialEditor(bank3, null);
+  const before = (await QB.DB.questions.list(bank3.id, {})).total;
+  const created = [];
+  const realCreate = QB.DB.questions.create;
+  QB.DB.questions.create = async (bankId, q) => { created.push(q.question); return realCreate.call(QB.DB.questions, bankId, q); };
+  const p1 = saveBtn.onclick();
+  const p2 = saveBtn.onclick();
+  await Promise.all([p1, p2]);
+  eq(created.length, 1, '材料题双击只发起 1 次写库');
+  eq((await QB.DB.questions.list(bank3.id, {})).total, before + 1, '材料题双击只创建 1 题');
+  QB.DB.questions.create = realCreate;
 }
 
 console.log('\n================ 汇总 ================');

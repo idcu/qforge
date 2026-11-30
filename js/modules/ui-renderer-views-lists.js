@@ -121,7 +121,7 @@
     s += (q.options || []).map((o) => '<div class="li-meta">' + esc(o.letter) + '. ' + plain(o.text) + '</div>').join('');
     if (q.analysis) s += '<div class="li-meta">解析：' + plain(q.analysis) + '</div>';
     if (Array.isArray(q.tags) && q.tags.length) {
-      s += '<div class="tag-row">' + q.tags.map((t) => '<span class="tag-chip">' + esc(t) + '</span>').join('') + '</div>';
+      s += '<div class="tag-row">' + q.tags.map((t) => '<span class="tag-chip tag-soft">' + esc(t) + '</span>').join('') + '</div>';
     }
     return s;
   }

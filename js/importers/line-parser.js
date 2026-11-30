@@ -1,14 +1,3 @@
-/**
- * 行式切题公共解析器（LineParser）
- * DOCX 段落与 Markdown 行本质都是「文本行 → 题目块」，共用同一套切题规则，
- * 避免在两个导入器里复制正则与题型推断逻辑。
- *
- * 排版规范见 docs/IMPORT-FORMAT.md：
- *   1. 题干（可内联 [题型]）
- *   A. 选项
- *   答案：X
- *   解析：…
- */
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
@@ -25,7 +14,13 @@
   const RE_CATEGORY = /^\s*(?:分类|类别|章节)\s*[:：]\s*(.*)$/;
   const RE_DIFFICULTY = /^\s*(?:难度|difficulty)\s*[:：]\s*(.*)$/;
   const RE_TAGS = /^\s*(?:标签|知识点|关键词)\s*[:：]\s*(.*)$/;
-  const RE_TYPE_INLINE = /[（(【\[]?\s*(判断题|单选题|多选题|不定项选择题?|不定项|填空题|简答题|问答题|单项选择|多项选择|判断|单选|多选|填空|简答)\s*[）)】\]]?/;
+  /* H-06：题型标记只认两种位置，不再「题干里出现这些字就当题型并删掉」：
+   *   ① 带括号的内联标记：[单选题] / （判断题） / 【填空题】——可出现在题干任意位置；
+   *   ② 行首标记：可带卷面序号，后面必须跟分隔符（：、. 、）】]）或行尾，如「判断题：…」。
+   * 词表按「长词优先」排列，避免「多选题」被「多选」抢先匹配后残留「题」字。 */
+  const TYPE_WORDS = '不定项选择题|不定项选择|单项选择题|多项选择题|判断题|单选题|多选题|填空题|简答题|问答题|不定项|单项选择|多项选择|判断|单选|多选|填空|简答';
+  const RE_TYPE_BRACKETED = new RegExp('[（(【\\[]\\s*(' + TYPE_WORDS + ')\\s*[）)】\\]]');
+  const RE_TYPE_PREFIX = new RegExp('^\\s*(?:\\d+\\s*[.、．)）]\\s*)?(' + TYPE_WORDS + ')\\s*(?:[:：.、．)]|$)');
   // 材料题内联标记必须带括号：题干中「材料/综合」字样极常见（如「购入材料一批」），
   // 裸词误判风险高；权威导出恒为 [材料题]（见 SPEC-material-m2-plan §3.1/§3.4）。
   const RE_TYPE_MATERIAL_INLINE = /[（(【\[]\s*(材料题|综合题|组合题|材料)\s*[）)】\]]/;
@@ -54,7 +49,7 @@
   }
 
   function extractTypeInline(block) {
-    const m = block.stem.match(RE_TYPE_INLINE);
+    const m = block.stem.match(RE_TYPE_BRACKETED) || block.stem.match(RE_TYPE_PREFIX);
     if (m) {
       block.typeHint = QB.Adapters.normalizeType(m[1], '');
       block.stem = block.stem.replace(m[0], '').replace(/^\s*[.、．)）:：]\s*/, '').trim();

@@ -121,12 +121,14 @@ const MODULES = [
 
 /**
  * @param {string} qbDir 工程根目录（含 js/ 的目录绝对路径）
- * @param {{raw?:Map<string,string>, indexedDB?:Object, BroadcastChannel?:Function,
+ * @param {{raw?:Map<string,string>, indexedDB?:Object, IDBKeyRange?:Object, BroadcastChannel?:Function,
  *   quotaChars?:number, storageEstimate?:() => {usage:number, quota:number}}} [opts]
  *   raw：共享底层 localStorage 存储（多标签测试用；两个 harness 传入同一 Map 即模拟两个
  *     标签共享磁盘，各自拥有独立的 Storage 内存缓存）。
  *   indexedDB：注入 IDB 工厂（默认无，模拟不支持 IDB 的环境；测试用
  *     `scripts/lib/idb-memory.mjs` 的 createMemoryIDB）。多个 harness 传同一工厂 = 同一 IDB。
+ *   IDBKeyRange：注入区间读替身（`scripts/lib/idb-memory.mjs` 的 IDBKeyRange）。不传时
+ *     生产代码按 `typeof IDBKeyRange === 'undefined'` 走全量读降级路径。
  *   BroadcastChannel：注入跨标签通道实现（默认无）。
  *   storageEstimate：注入 `navigator.storage.estimate()` 替身（模拟浏览器引擎侧统计；
  *     不注入则 `QB.Quota.refresh` 在 IDB 下走全量估算回落路径）。
@@ -206,6 +208,7 @@ export async function createHarness(qbDir, opts) {
   const window = { localStorage, addEventListener() {}, removeEventListener() {}, console };
   window.window = window;
   if (o.indexedDB) window.indexedDB = o.indexedDB;
+  if (o.IDBKeyRange) window.IDBKeyRange = o.IDBKeyRange;
   if (o.BroadcastChannel) window.BroadcastChannel = o.BroadcastChannel;
   // navigator.storage.estimate 替身：浏览器真实实现由引擎统计站点占用（应用侧零扫描）。
   // Node 无该 API，若不注入，QB.Quota.refresh 会走「全量 JSON.stringify」回落路径——
@@ -216,10 +219,12 @@ export async function createHarness(qbDir, opts) {
 
   function load(rel) {
     const code = fs.readFileSync(path.join(qbDir, rel), 'utf8');
-    // 以 window 作为 global 执行 IIFE；同时把 indexedDB/BroadcastChannel 暴露为自由变量，
+    // 以 window 作为 global 执行 IIFE；同时把 indexedDB/BroadcastChannel/IDBKeyRange 暴露为自由变量，
     // 让 backup.js 这类直接引用裸 `indexedDB` 的模块在 Node 中与浏览器行为一致。
-    new Function('window', 'globalThis', 'indexedDB', 'BroadcastChannel', code)(
-      window, window, window.indexedDB, window.BroadcastChannel);
+    // IDBKeyRange 未注入时该自由变量为 undefined → 生产代码 `typeof IDBKeyRange === 'undefined'`
+    // 判真，走全量读降级路径（与真实「无区间读能力」环境等价）。
+    new Function('window', 'globalThis', 'indexedDB', 'BroadcastChannel', 'IDBKeyRange', code)(
+      window, window, window.indexedDB, window.BroadcastChannel, window.IDBKeyRange);
   }
 
   MODULES.forEach(load);

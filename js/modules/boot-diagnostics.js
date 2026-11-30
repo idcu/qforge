@@ -47,12 +47,26 @@
     bindView();
   }
 
+  /**
+   * 脱敏 URL（H-07）：只保留 origin + pathname，去掉 query 与 hash。
+   * 分享链接形如 `#share=<压缩载荷>`、同步设置形如 `?token=…`，整串写进诊断报告等于把凭据
+   * 交到"贴给别人看"的文本里；诊断只需要知道"在哪个页面崩的"。
+   */
+  function safeHref() {
+    if (typeof location === 'undefined') return '';
+    const origin = String(location.origin || '');
+    const path = String(location.pathname || '');
+    const out = origin + path;
+    // 兜底：任何残留的 ? # 都截断（origin 异常时会退化到整串）
+    return out.split('?')[0].split('#')[0];
+  }
+
   /** 诊断报告：只读快照，不含任何题库内容/密码，仅错误栈与存储状态 */
   function bootDiagnosticsReport(err) {
     const report = {
       app: 'qforge',
       ts: new Date().toISOString(),
-      href: typeof location !== 'undefined' ? String(location.href) : '',
+      href: safeHref(),
       ua: typeof navigator !== 'undefined' && navigator.userAgent ? navigator.userAgent : '',
       error: {
         name: err && err.name ? err.name : '',

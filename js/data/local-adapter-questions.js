@@ -164,8 +164,10 @@
         if (query.type) items = items.filter((q) => q.type === query.type);
         if (query.category) items = items.filter((q) => q.category === query.category);
         if (query.keyword) {
-          const kw = QB.normalizeAnswer(query.keyword, { stripPunctuation: false });
-          items = items.filter((q) => QB.normalizeAnswer(q.question).indexOf(kw) >= 0);
+          // 与搜索页同一口径（QB.searchText / QB.searchKey）：题干 + 选项 + 答案 + 解析 + 材料 + 分类 + 标签，
+          // 保留标点以便命中 HTTP/2、C++ 这类术语；此前只比题干，导致「搜索页搜得到、这里搜不到」。
+          const kw = QB.searchKey(query.keyword);
+          items = items.filter((q) => QB.searchText(q).indexOf(kw) >= 0);
         }
         outTotal = items.length;
         if (useOffset || usePage) items = items.slice(start, end);
@@ -215,7 +217,7 @@
     async create(bankId, question) {
       const item = stampQuestion(question, bankId);
       await ensureTailForAppend(bankId); // 外壳水合：append 只重写尾分片，先确保尾分片可见
-      QuestionShards.append(bankId, [item]); // 只重写尾分片/新增分片
+      await QuestionShards.append(bankId, [item]); // 只重写尾分片/新增分片
       Core.bumpRev();
       return item;
     },
@@ -253,10 +255,10 @@
       // 写后回读校验；被覆盖则重试，仍冲突显式报错（不静默丢改动）。
       const ATTEMPTS = 3;
       for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-        const found = QuestionShards.locateFresh(bankId, id);
+        const found = await QuestionShards.locateFresh(bankId, id);
         if (!found) throw new Error('题目不存在: ' + id);
         if (found.legacy) {
-          const list = QuestionShards.readAllFresh(bankId);
+          const list = await QuestionShards.readAllFresh(bankId);
           const pos = list.findIndex((q) => q && q.id === id);
           if (pos < 0) throw new Error('题目不存在: ' + id);
           assertQuestionVersion(list[pos], opts);
@@ -269,19 +271,20 @@
           if (oldHash && oldHash !== merged.contentHash) remapUserData(bankId, oldHash, merged.contentHash);
           return merged;
         }
-        const shard = QuestionShards.shardOfFresh(bankId, found.idx);
+        const shard = await QuestionShards.shardOfFresh(bankId, found.idx);
         assertQuestionVersion(shard[found.pos], opts);
         const oldHash = shard[found.pos].contentHash;
         const merged = Object.assign({}, shard[found.pos], patch, { id: id, bankId: bankId, updatedAt: Core.now() });
         merged.contentHash = QB.makeContentHash(merged);
         shard[found.pos] = merged;
         QuestionShards.setShard(bankId, found.idx, shard); // 只重写所在分片
-        // LS 模式立即落盘，保证回读校验看到磁盘权威值（与 append 同口径）
+        // LS 模式立即落盘；IDB 必须先 flush 再回读，否则读到的是本页缓存（H-01）
         try {
           const flushing = Storage.forceSync();
           if (flushing && typeof flushing.catch === 'function') flushing.catch(() => {});
         } catch (e) { throw e; }
-        const check = QuestionShards.shardOfFresh(bankId, found.idx).find((q) => q && q.id === id);
+        await Storage.flush();
+        const check = (await QuestionShards.shardOfFresh(bankId, found.idx)).find((q) => q && q.id === id);
         if (check && check.updatedAt === merged.updatedAt && check.contentHash === merged.contentHash) {
           // 位置未变：索引可继续命中，仅同步该库哈希集（去重仍准确）
           const hashes = idx.hashesByBank.get(bankId);
@@ -327,10 +330,10 @@
       // #11：与 update 同口径——写入前 fresh 定位，写后回读校验并重试
       const ATTEMPTS = 3;
       for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-        const found = QuestionShards.locateFresh(bankId, id);
+        const found = await QuestionShards.locateFresh(bankId, id);
         if (!found) { Qi.invalidate(); return null; }
         if (found.legacy) {
-          const list = QuestionShards.readAllFresh(bankId);
+          const list = await QuestionShards.readAllFresh(bankId);
           const pos = list.findIndex((q) => q && q.id === id);
           if (pos < 0) { Qi.invalidate(); return null; }
           const [removed] = list.splice(pos, 1);
@@ -339,16 +342,26 @@
           Core.bumpRev();
           return removed;
         }
-        const meta = QuestionShards.metaOfFresh(bankId);
+        const meta = await QuestionShards.metaOfFresh(bankId);
         if (!meta) continue; // 竞态：清单消失，下一轮重新定位
-        const shard = QuestionShards.shardOfFresh(bankId, found.idx);
+        const shard = await QuestionShards.shardOfFresh(bankId, found.idx);
         const [removed] = shard.splice(found.pos, 1);
         if (!removed) continue;
         const expected = shard.map((q) => q && q.id).filter(Boolean);
+        let compacted = false;
         if (!shard.length) {
-          // 中间分片被清空：删键后用权威数据整体重写（等价 compact，但不读本页缓存）
-          QuestionShards.removeShard(bankId, found.idx);
-          QuestionShards.writeAll(bankId, QuestionShards.readAllFresh(bankId));
+          if (Array.isArray(meta.sizes) && found.idx === meta.sizes.length - 1) {
+            // 尾分片清空：删键 + 收缩清单即可，不必整库重写（P1-04，M-04）
+            QuestionShards.removeShard(bankId, found.idx);
+            meta.sizes.pop();
+            meta.count -= 1;
+            QuestionShards.setMeta(bankId, meta);
+          } else {
+            // 中间分片被清空：保持「无空分片」布局，用权威数据整体重写（等价 compact，但不读本页缓存）
+            QuestionShards.removeShard(bankId, found.idx);
+            QuestionShards.writeAll(bankId, await QuestionShards.readAllFresh(bankId));
+            compacted = true;
+          }
         } else {
           QuestionShards.setShard(bankId, found.idx, shard);
           meta.sizes[found.idx] = shard.length;
@@ -359,8 +372,27 @@
           const flushing = Storage.forceSync();
           if (flushing && typeof flushing.catch === 'function') flushing.catch(() => {});
         } catch (e) { throw e; }
-        const ids = QuestionShards.readAllFresh(bankId).map((q) => q && q.id);
-        if (ids.indexOf(id) < 0 && expected.every((x) => ids.indexOf(x) >= 0)) {
+        await Storage.flush();
+        // P1-04（M-04）：写后回读只读「目标分片 + 清单」。删除是原地 splice，不改其它分片，
+        // 因此整库 readAllFresh 是纯读放大（50k 题 = 250 个分片全量反序列化）。
+        // 压缩分支已经整库重写过，仍用全量读回校验（比例上不再是放大）。
+        if (compacted) {
+          const ids = (await QuestionShards.readAllFresh(bankId)).map((q) => q && q.id);
+          if (ids.indexOf(id) < 0 && expected.every((x) => ids.indexOf(x) >= 0)) {
+            Qi.invalidate(); // 重编号改变位置，索引必须重建
+            Core.bumpRev();
+            return removed;
+          }
+          continue;
+        }
+        const back = await QuestionShards.shardOfFresh(bankId, found.idx);
+        const backIds = back.map((q) => q && q.id);
+        const metaBack = await QuestionShards.metaOfFresh(bankId);
+        const shardOk = backIds.length === expected.length
+          && backIds.indexOf(id) < 0
+          && expected.every((x, i) => backIds[i] === x);
+        const metaOk = !metaBack || metaBack.count === meta.count;
+        if (shardOk && metaOk) {
           Qi.invalidate(); // 同片后续题目位置前移，索引必须重建
           Core.bumpRev();
           return removed;
@@ -447,7 +479,7 @@
 
       // 落盘回读校验：overwrite 重写全部分片 → 全量核对；
       // merge 只写尾分片 → 核对清单总数与尾分片实际长度即可（避免 O(全库) 读取）。
-      const verify = () => {
+      const verify = async () => {
         if (overwrite) {
           const actual = QuestionShards.readAll(bankId).length;
           if (actual !== total) throw new Error('导入落盘校验失败：期望 ' + total + ' 题，回读 ' + actual + ' 题');
@@ -455,8 +487,9 @@
         }
         // P0-3：并发追加下并集可能大于本批预期，只能断言「不少于本批总数」；
         // 同时校验清单自洽（sizes 之和 == count），仍能发现落盘丢失/清单损坏。
-        const meta = QuestionShards.metaOfFresh(bankId);
-        const actualCount = meta ? meta.count : QuestionShards.legacyOf(bankId).length;
+        // H-01：校验读必须真读盘（IDB 下读本页缓存会恒真）
+        const meta = await QuestionShards.metaOfFresh(bankId);
+        const actualCount = meta ? meta.count : (await QuestionShards.legacyOfDisk(bankId)).length;
         if (actualCount < total) {
           throw new Error('导入落盘校验失败：期望至少 ' + total + ' 题，清单回读 ' + actualCount + ' 题');
         }
@@ -472,10 +505,10 @@
         if (overwrite) {
           QuestionShards.writeAll(bankId, fresh);
         } else if (fresh.length) {
-          QuestionShards.append(bankId, fresh);
+          await QuestionShards.append(bankId, fresh);
         }
         await persist();
-        verify();
+        await verify();
       } catch (e) {
         // P0-4：先回退本批新增的去重 hash，避免失败批次污染索引导致重试被判重复
         addedHashes.forEach((h) => { seen.delete(h); });
@@ -486,7 +519,7 @@
           } else {
             // merge：按 id 差集只撤销本批条目，保留其它标签并发新增（不能按 count 截断）
             const own = new Set(fresh.map((q) => q.id));
-            rollback = QuestionShards.readAllFresh(bankId).filter((q) => !(q && own.has(q.id)));
+            rollback = (await QuestionShards.readAllFresh(bankId)).filter((q) => !(q && own.has(q.id)));
           }
           QuestionShards.writeAll(bankId, rollback);
           // 回滚也要真的落盘：否则「回滚成功」同样只是内存幻觉

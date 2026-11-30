@@ -193,21 +193,50 @@
         meta.last = idx;
         meta.count += normalized.length;
 
-        // FIFO：只裁首段
-        let overflow = meta.count - REVLOG_MAX;
-        while (overflow > 0) {
-          const first = readSeg(meta.first);
-          if (!first.length) { meta.first += 1; continue; }
-          if (first.length <= overflow) {
-            overflow -= first.length;
-            Storage.remove(K.revlogSeg(meta.first));
-            written.add(meta.first);
-            meta.first += 1;
+        // FIFO：只裁首段。
+        // M-01：旧实现在「首段缺失/为空」时直接 `meta.first += 1; continue;`——清单与实际分段
+        // 不一致时 first 会越过 last 无上界递增、overflow 永不减少 → 标签页死循环。
+        // 现在把「空段 / 只剩最后一段仍不够裁」都当作损坏信号：一旦撞上就不再删任何分段，
+        // 改按落盘实际重建清单后退出（健康布局的分段永不为空，因此热路径零额外开销）。
+        const needTrim = meta.count - REVLOG_MAX;
+        if (needTrim > 0) {
+          let overflow = needTrim;
+          let corrupted = false;
+          while (overflow > 0) {
+            if (meta.first > meta.last) { corrupted = true; break; }
+            const first = readSeg(meta.first);
+            if (!first.length) { corrupted = true; break; }
+            if (first.length <= overflow) {
+              // 裁掉整段后仍需继续裁、但已经是最后一段：可裁量不足 = 清单虚高
+              if (meta.first === meta.last) { corrupted = true; break; }
+              overflow -= first.length;
+              Storage.remove(K.revlogSeg(meta.first));
+              written.add(meta.first);
+              meta.first += 1;
+            } else {
+              first.splice(0, overflow);
+              Storage.setSync(K.revlogSeg(meta.first), first);
+              written.add(meta.first);
+              overflow = 0;
+            }
+          }
+          if (corrupted) {
+            // 只读扫描落盘的窗口，按实际内容重建清单（不删数据：缺的段早已不在，残留的段全部保留）
+            let f = -1;
+            let l = -1;
+            let total = 0;
+            for (let i = 0; i <= meta.last; i++) {
+              const s = readSeg(i);
+              if (!s.length) continue;
+              if (f < 0) f = i;
+              l = i;
+              total += s.length;
+            }
+            meta.first = f < 0 ? 0 : f;
+            meta.last = l < 0 ? -1 : l;
+            meta.count = total;
           } else {
-            first.splice(0, overflow);
-            Storage.setSync(K.revlogSeg(meta.first), first);
-            written.add(meta.first);
-            overflow = 0;
+            meta.count = REVLOG_MAX;
           }
         }
         if (meta.count > REVLOG_MAX) meta.count = REVLOG_MAX;

@@ -56,14 +56,23 @@
       maxCols: Number(limits.XLSX_MAX_COLS) > 0 ? Number(limits.XLSX_MAX_COLS) : 1000
     });
     if (!sheets.length) throw new Error('未找到工作表');
-    // 逐工作表解析（每张表首行须为同一套表头；空表自动跳过），按工作簿顺序合并
+    // 逐工作表解析（每张表首行须为同一套表头；空表自动跳过），按工作簿顺序合并。
+    // L-15：说明页/统计页这类「不是题目表」的工作表只跳过并留一条可读警告，
+    // 不能让它的表头错误把整个工作簿的导入拖红（此前 tableToQuestions 抛错 → 整包失败）。
     const questions = [];
     const warnings = [];
+    const skipped = [];
     let used = 0;
     sheets.forEach((sheet) => {
       const rows = sheet.rows;
       if (!rows.length) return;
-      const res = QB.Adapters.tableToQuestions(rows);
+      let res;
+      try {
+        res = QB.Adapters.tableToQuestions(rows);
+      } catch (e) {
+        skipped.push(sheet.name + '（' + ((e && e.message) || e) + '）');
+        return;
+      }
       if (res.questions.length) {
         questions.push.apply(questions, res.questions);
         (res.warnings || []).forEach((w) => warnings.push('[' + sheet.name + '] ' + w));
@@ -71,6 +80,8 @@
       }
     });
     if (sheets.length > 1) warnings.unshift('工作簿含 ' + sheets.length + ' 个工作表，已从其中 ' + used + ' 个合并导入 ' + questions.length + ' 题');
+    if (skipped.length) warnings.push('已跳过 ' + skipped.length + ' 个非题目工作表：' + skipped.join('；'));
+    if (sheets.length && !used) throw new Error('工作簿里没有可识别的题目工作表（表头需含「题目/题干」列）');
     return { questions: questions, warnings: warnings, format: 'xlsx' };
   }
 

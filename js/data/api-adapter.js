@@ -102,8 +102,14 @@
     }
     const text = await res.text();
     if (res.status === 204) return null;
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     let payload = null;
-    try { payload = text ? JSON.parse(text) : null; } catch (e) { payload = null; }
+    if (text) {
+      try { payload = JSON.parse(text); } catch (e) { throw nonJsonError(res.status, contentType, text); }
+    } else if (res.ok) {
+      // 200 但响应体为空：以前会返回 null，调用方随即 `payload.items` → TypeError（错误信息完全误导）
+      throw nonJsonError(res.status, contentType, '');
+    }
     if (!res.ok) throw httpError(res.status, payload);
     if (etagKey) {
       const tag = res.headers.get('etag');
@@ -118,6 +124,25 @@
     err.status = status;
     err.code = info && info.code;
     err.payload = payload;
+    return err;
+  }
+
+  /**
+   * 非 JSON 响应（反代错误页 / 登录页 / 空体）：给出可读错误，带状态码与内容类型。
+   * 不把 HTML 原文塞进消息，只留一段去标签后的短预览，避免把代理页面倒进 toast/日志。
+   */
+  function nonJsonError(status, contentType, text) {
+    const ct = contentType || '未声明内容类型';
+    const brief = String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const head = status >= 200 && status < 300
+      ? '服务端返回 HTTP ' + status + '（' + ct + '），但响应体不是 JSON'
+      : '请求失败：HTTP ' + status + '（' + ct + '），响应体不是 JSON';
+    const err = new Error(head + (brief ? '：' + brief : '（空响应体）') +
+      '。请检查接口地址是否指向 API、反向代理是否返回了错误页或登录页。');
+    err.status = status;
+    err.code = 'NON_JSON_RESPONSE';
+    err.contentType = contentType || '';
+    err.payload = null;
     return err;
   }
   /** 404 → null（对齐 local-adapter 的「不存在返回 null」语义） */

@@ -140,7 +140,9 @@ function scanStorageCalls() {
     });
   })(path.join(ROOT, 'js'));
 
-  const re = /\bStorage\.(keys|get|getFresh|keysScoped|getScoped|getScopedFresh|getScopedIndicator)\s*\(/g;
+  // H-01：`readBack`/`readBackScoped`（真读盘的写前重读/写后回读）同样要求前置水合，
+  // 纳入冻结口径（覆盖更严，不是放宽）。
+  const re = /\bStorage\.(keys|get|getFresh|keysScoped|getScoped|getScopedFresh|getScopedIndicator|readBack|readBackScoped)\s*\(/g;
   const perFile = {};
   let total = 0;
   files.forEach((file) => {
@@ -242,7 +244,10 @@ async function main() {
     'js/data/local-adapter-progress.js': 11,
     'js/data/local-adapter-review.js': 15,
     'js/data/local-adapter-revlog.js': 10,
-    'js/data/local-adapter-shard.js': 7,
+    // H-01：分片写路径的「写前重读/写后回读」由 getScopedFresh 改为真读盘的
+    // `readBackScoped`，并新增旧单 blob 的磁盘读取 `legacyOfDisk`：7 → 8。
+    // 新增点同样是作用域读取（未水合仍抛 NotHydratedError），属覆盖更严，不是放宽。
+    'js/data/local-adapter-shard.js': 8,
     'js/data/local-adapter.js': 7,
     'js/modules/backup-pack.js': 2,
     'js/modules/backup.js': 10,
@@ -258,7 +263,7 @@ async function main() {
     'js/utils/hash-remap.js': 1
   };
   A.deepEq(scan.perFile, EXPECTED_SITES, '调用点逐文件计数与冻结清单一致（新增点必须先归类并前置 ensure）');
-  A.eq(scan.total, 96, '可执行调用点合计 96（去注释/字符串；逐文件：' + prettyMap(scan.perFile) + '）');
+  A.eq(scan.total, 97, '可执行调用点合计 97（去注释/字符串；逐文件：' + prettyMap(scan.perFile) + '）');
 
   // ---------- C 步骤2：A 段（全量跨库）20 处前置静态护栏 ----------
   A.section('C 步骤2：A 段跨库读取前置（20 处逐处核对）');

@@ -413,6 +413,9 @@ if (process.argv.includes('--selftest')) {
   process.exitCode = caught === cases.length ? 0 : 1;
 } else {
   const layerCount = manifest ? new Set((manifest.modules || []).map((m) => m.layer)).size : 0;
+  /* L-35：本行此前把 `layer` 的个数写成「N 层」，而 tier 校验与另两份文档说的是 L0–L3 四种
+     「架构层」——同一个词指两件事。这里把两个口径分开命名，不再混用「层」。 */
+  const tierCount = manifest ? new Set((manifest.modules || []).map((m) => m.tier)).size : 0;
   const keepCount = manifest ? (manifest.modules || []).reduce((n, m) => n + (m.keeps || []).length, 0) : 0;
   const lazyCount = manifest ? (manifest.modules || []).filter((m) => m.load === 'on-demand').length : 0;
   const tierDist = manifest
@@ -423,7 +426,7 @@ if (process.argv.includes('--selftest')) {
     : '';
   console.log(`modules: ${localJs.length} 个本地脚本 + ${srcs.length - localJs.length} 个 vendor（首屏），`
     + `${manifest ? (manifest.modules || []).length : 0} 条清单（其中按需 ${lazyCount} 条 / ${bundles.size} 个包），`
-    + `${layerCount} 层，${keepCount} 个导出符号，${problems.length} 处违约`);
+    + `${layerCount} 个 layer（目录域），${tierCount} 个 tier（架构层），${keepCount} 个导出符号，${problems.length} 处违约`);
   console.log(`tier: ${tierDist}；未登记向上依赖 ${tierStats.upward}，已登记例外 ${tierStats.allowed}`);
   for (const p of problems) console.error('  - ' + p);
   process.exitCode = problems.length ? 1 : 0;

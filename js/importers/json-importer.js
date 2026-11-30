@@ -1,7 +1,3 @@
-/**
- * JSON 导入器
- * 支持：标准数组、参考仓库格式、中文扁平（题库-背题模式.json）、中文嵌套（题库-分类.json）、本系统导出格式
- */
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});

@@ -295,7 +295,12 @@
       const cv = r.children && r.children[childIndex];
       if (!cq || cq.type !== 'essay' || !cv) return null;
       cv.isCorrect = !!isCorrect;
-      cv.earned = isCorrect ? (cv.score || 10) : 0;
+      // 小问满分与整卷判分同一口径（pointOf → 小问自带分 → 全局默认），不写死 10：
+      // 旧会话/旧快照里子结果可能没有 score，写死 10 会让「按题型分值」下的自评与客观题不同源。
+      // 只改本小问，不回填其它小问的历史得分（历史成绩不改写）。
+      const maxPoints = Number(cv.score) > 0 ? Number(cv.score) : QB.childPoints(cq, this.judgeOpts());
+      cv.score = maxPoints;
+      cv.earned = isCorrect ? maxPoints : 0;
       return recomputeMaterialResult(r);
     }
     if (r.type !== 'essay') return null;

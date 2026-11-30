@@ -889,6 +889,14 @@ section('boot 失败：可见错误态 + 无未处理 rejection + 诊断可下�
     if (String(tag).toLowerCase() === 'a') anchors.push(el);
     return el;
   };
+  // P0-06：诊断报告里的 href 必须是脱敏后的（去 query/hash）。这里给全局挂一个带
+  // 分享载荷与 token 的 location，验证报告里逐字符零泄露。
+  const savedLoc = globalThis.location;
+  globalThis.location = {
+    href: 'https://x.test/app/index.html?token=SECRET123#share=PAYLOAD456',
+    origin: 'https://x.test',
+    pathname: '/app/index.html'
+  };
   await clickAction(env, 'boot-diagnostics');
   await tick(10);
   eq(env.blobs.length, 1, '点击诊断按钮生成一个 JSON Blob');
@@ -901,7 +909,13 @@ section('boot 失败：可见错误态 + 无未处理 rejection + 诊断可下�
       '诊断内容含真实错误信息');
     ok(String(report.error && report.error.stack || '').length > 0, '诊断内容保留调用栈');
     eq(report.state && report.state.banksLoaded, false, '诊断内容含当时的启动状态');
+    eq(report.href, 'https://x.test/app/index.html', '诊断 href 已去 query 与 hash（只留 origin+pathname）');
+    ok(String(report.href).indexOf('SECRET123') < 0 && String(report.href).indexOf('PAYLOAD456') < 0,
+      '诊断 href 零泄露 token 与分享载荷（' + report.href + '）');
+    ok(JSON.stringify(report).indexOf('SECRET123') < 0 && JSON.stringify(report).indexOf('PAYLOAD456') < 0,
+      '整份诊断 JSON 里也没有 token / 分享载荷');
   }
+  globalThis.location = savedLoc;
   env.restore();
 }
 
@@ -972,6 +986,53 @@ section('渲染代次守卫（R-01）：旧 render 不得覆盖新视图');
   ok(env.dom.document.getElementById('tabs').innerHTML.indexOf('class="tab active" data-tab="home"') >= 0,
     '标签栏保持新视图（首页激活）');
   QB.SRSStore.forecast = realForecast;
+  env.restore();
+}
+
+/* ============================================================
+ * 6.5 搜索框光标（L-01）：重渲染后按原选区还原，不强制置末
+ * ============================================================ */
+section('L-01：搜索框重渲染后还原原选区（不再强制置末）');
+{
+  const env = await makeEnv({});
+  const QB = env.QB;
+  const bank = await QB.DB.banks.create({ name: '光标库' });
+  QB.App.State.bankId = bank.id;
+  QB.App.State.banksLoaded = false;
+  await QB.DB.setCurrentBankId(bank.id);
+  await QB.App.render();
+
+  // dom 垫片不实现属性选择器：只让 view.querySelector 对这个选择器返回伪造的搜索框
+  const viewEl = env.dom.document.getElementById('view');
+  const input = env.dom.document.createElement('input');
+  input.setAttribute('data-action', 'search-input');
+  input.value = 'abcdefgh';
+  const calls = [];
+  input.focus = () => { env.dom.document.activeElement = input; };
+  input.setSelectionRange = (a, b) => { calls.push([a, b]); };
+  const realQS = viewEl.querySelector;
+  viewEl.querySelector = (sel) => (sel === '[data-action="search-input"]' ? input : realQS.call(viewEl, sel));
+
+  input.selectionStart = 3;
+  input.selectionEnd = 5;
+  env.dom.document.activeElement = input;
+  await QB.App.render();
+  eq(JSON.stringify(calls), '[[3,5]]', '中间位置选区原样还原（实测 ' + JSON.stringify(calls) + '）');
+
+  // 选区落在当前文本之外（如删字后重渲染）→ 夹到末尾，不越界
+  calls.length = 0;
+  input.selectionStart = 10;
+  input.selectionEnd = 12;
+  await QB.App.render();
+  eq(JSON.stringify(calls), '[[8,8]]', '越界选区夹到末尾（实测 ' + JSON.stringify(calls) + '）');
+
+  // 焦点不在搜索框时不碰选区（不把焦点抢回来）
+  calls.length = 0;
+  env.dom.document.activeElement = env.dom.document.body;
+  await QB.App.render();
+  eq(calls.length, 0, '焦点不在搜索框时不做选区还原');
+
+  viewEl.querySelector = realQS;
   env.restore();
 }
 

@@ -34,6 +34,63 @@ const BASELINE = path.join(ROOT, 'scripts', 'hygiene-baseline.json');
 const ARGS = process.argv.slice(2);
 const SELFTEST = ARGS.includes('--selftest');
 const WRITE = ARGS.includes('--write-baseline');
+const ALLOW = ARGS.includes('--allow');
+const MAX_ALLOW_DAYS = 90;
+
+/** 取 `--flag value` 的值（缺值返回 null） */
+function argValue(flag) {
+  const i = ARGS.indexOf(flag);
+  return i >= 0 && i + 1 < ARGS.length ? ARGS[i + 1] : null;
+}
+
+/**
+ * `--write-baseline` 只允许**收紧**：保留仍命中的既有豁免（连同原 reason/expires），
+ * 丢掉不再命中的；**绝不**把新违规写成豁免。新增违规只能走 `--allow`，
+ * 且必须带 `--reason` 与 ≤ 90 天的 `--expires`（P0-03b）。
+ * @returns {{entries: Array, added: Array, dropped: Array}}
+ */
+function refreshBaseline(found, baseline) {
+  const entries = Array.isArray(baseline.entries) ? baseline.entries : [];
+  const keep = new Map(entries.map((e) => [keyOf(e, Number(e.index) || 0), e]));
+  const kept = [];
+  const dropped = [];
+  const added = [];
+  withIndex(found).forEach((v) => {
+    const k = keyOf(v, v.index);
+    if (keep.has(k)) kept.push(keep.get(k));
+    else added.push(v);
+  });
+  entries.forEach((e) => {
+    const k = keyOf(e, Number(e.index) || 0);
+    if (!kept.includes(e)) dropped.push(k);
+  });
+  return { entries: kept, added, dropped };
+}
+
+/**
+ * 显式登记一条新增豁免：必须给出理由与到期日（≤ 90 天）。
+ * @returns {Array} 新的 entries
+ */
+function allowEntry(found, baseline, spec, reason, expires, todayStr) {
+  const entries = Array.isArray(baseline.entries) ? baseline.entries : [];
+  if (!spec || !spec.file || !spec.rule) throw new Error('--allow 需要 file 与 rule');
+  if (!reason || String(reason).trim().length < 4) throw new Error('--allow 必须给出 --reason（≥ 4 字）');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(expires || ''))) throw new Error('--allow 必须给出 --expires YYYY-MM-DD');
+  const days = (Date.parse(expires) - Date.parse(todayStr)) / 86400000;
+  if (!(days >= 0)) throw new Error('--expires 不能早于今天（' + todayStr + '）');
+  if (days > MAX_ALLOW_DAYS) throw new Error('--expires 最多 90 天后（给的是 ' + days.toFixed(0) + ' 天）');
+  const hit = withIndex(found).find((v) => v.file === spec.file && v.rule === spec.rule &&
+    (spec.index === undefined || v.index === spec.index));
+  if (!hit) throw new Error('--allow 指向的违规当前不存在：' + spec.file + ' / ' + spec.rule);
+  const k = keyOf(hit, hit.index);
+  if (entries.some((e) => keyOf(e, Number(e.index) || 0) === k)) {
+    throw new Error('该违规已在基线中：' + k);
+  }
+  return entries.concat([{
+    file: hit.file, rule: hit.rule, snippet: hit.snippet, index: hit.index,
+    reason: String(reason).trim(), expires: String(expires)
+  }]);
+}
 
 const RULES = {
   'empty-catch': '空 catch：补日志/处理，或写清为何可以忽略（注释 ≥ 6 字）',
@@ -331,6 +388,29 @@ if (SELFTEST) {
     entries: [{ file: 'a.js', rule: 'empty-catch', snippet: '{}', index: 0, expires: '2999-01-01' }]
   }, today()).newOnes.length === 0);
   check('无豁免 → 新违规', classify(found, { entries: [] }, today()).newOnes.length === 1);
+
+  // P0-03b：--write-baseline 只能收紧，不能吞新增；新增必须 --allow + reason + ≤90 天 expires
+  const baseOne = { entries: [{ file: 'a.js', rule: 'empty-catch', snippet: '{}', index: 0, expires: '2999-01-01', reason: '旧存量' }] };
+  const baseEmpty = { entries: [] };
+  const t0 = '2026-11-30';
+  const staleBase = { entries: [{ file: 'b.js', rule: 'empty-catch', snippet: '{}', index: 0, expires: '2999-01-01', reason: '旧存量' }] };
+  const keptRes = refreshBaseline(found, baseOne);
+  const staleRes = refreshBaseline(found, staleBase);
+  check('刷新基线：已命中条目原样保留（含原 expires/reason）',
+    keptRes.entries.length === 1 && keptRes.entries[0].expires === '2999-01-01' && keptRes.dropped.length === 0);
+  check('刷新基线：不再命中的条目被收紧移除',
+    staleRes.entries.length === 0 && staleRes.dropped.length === 1);
+  check('刷新基线：未登记的新增违规必须被拒（added 非空）',
+    refreshBaseline(found, baseEmpty).added.length === 1);
+  const thrown = (fn) => { try { fn(); return null; } catch (e) { return e; } };
+  check('--allow 缺 reason → 抛',
+    !!thrown(() => allowEntry(found, baseEmpty, { file: 'a.js', rule: 'empty-catch' }, '', '2026-12-10', t0)));
+  check('--allow 无 expires → 抛',
+    !!thrown(() => allowEntry(found, baseEmpty, { file: 'a.js', rule: 'empty-catch' }, '临时豁免', '', t0)));
+  check('--allow expires 超 90 天 → 抛',
+    !!thrown(() => allowEntry(found, baseEmpty, { file: 'a.js', rule: 'empty-catch' }, '临时豁免', '2027-06-01', t0)));
+  check('--allow 合法 → 追加 1 条',
+    allowEntry(found, baseEmpty, { file: 'a.js', rule: 'empty-catch' }, '临时豁免', '2026-12-10', t0).length === 1);
   let ok = true;
   cases.forEach((c) => {
     console.log('[selftest] ' + c.name + ' → ' + (c.hit ? '符合预期' : '判据失效'));
@@ -342,21 +422,40 @@ if (SELFTEST) {
 
 /* ---------------- main ---------------- */
 const found = collect(ROOT);
-if (WRITE) {
-  const entries = withIndex(found).map((v) => ({
-    file: v.file,
-    rule: v.rule,
-    snippet: v.snippet,
-    index: v.index,
-    reason: '阶段 3 历史存量（P2-2 清零前的临时豁免）',
-    expires: '2027-01-31'
-  }));
+if (WRITE || ALLOW) {
+  const baseline = readBaseline();
+  if (ALLOW) {
+    let entries;
+    try {
+      entries = allowEntry(found, baseline,
+        { file: argValue('--allow'), rule: argValue('--rule'), index: argValue('--index') === null ? undefined : Number(argValue('--index')) },
+        argValue('--reason'), argValue('--expires'), today());
+    } catch (e) {
+      console.error('异步卫生门禁失败：' + e.message);
+      process.exit(1);
+    }
+    fs.writeFileSync(BASELINE, JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      note: '历史存量豁免。每条必须有 reason 与 expires（≤ 90 天）；到期未清零时门禁失败。新增只能 --allow 显式登记。',
+      entries
+    }, null, 2) + '\n');
+    console.log('已登记 1 条豁免（' + path.relative(ROOT, BASELINE) + '，共 ' + entries.length + ' 条）');
+    process.exit(0);
+  }
+  const { entries, added, dropped } = refreshBaseline(found, baseline);
+  if (added.length) {
+    console.error('异步卫生门禁失败：--write-baseline 不允许把 ' + added.length + ' 处**新增**违规写成豁免');
+    added.forEach((v) => console.error('  ✗ [' + v.rule + '] ' + v.file + '：' + v.snippet.slice(0, 100)));
+    console.error('处理方式：修掉这些违规；确需临时豁免，用 --allow <file> --rule <rule> --reason "…" --expires YYYY-MM-DD（≤90 天）');
+    process.exit(1);
+  }
   fs.writeFileSync(BASELINE, JSON.stringify({
     generatedAt: new Date().toISOString(),
-    note: '历史存量豁免。每条必须有 reason 与 expires；到期未清零时门禁失败。刷新增量用 --write-baseline。',
+    note: '历史存量豁免。每条必须有 reason 与 expires（≤ 90 天）；到期未清零时门禁失败。新增只能 --allow 显式登记。',
     entries
   }, null, 2) + '\n');
-  console.log('已写入基线 ' + path.relative(ROOT, BASELINE) + '：' + entries.length + ' 条豁免');
+  console.log('已收紧基线 ' + path.relative(ROOT, BASELINE) + '：' + entries.length + ' 条豁免'
+    + (dropped.length ? '，移除 ' + dropped.length + ' 条已不再命中' : ''));
   process.exit(0);
 }
 

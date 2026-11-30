@@ -113,8 +113,7 @@
       '<div data-qm="list"></div>' +
       '<div class="li-meta" data-qm="pager" style="margin-top:10px"></div>',
       (modal) => {
-        modal.querySelector('[data-qm="close"]').onclick = () => finish();
-        modal.querySelector('[data-qm="add"]').onclick = () => openEditor(bank, null, show);
+        modal.querySelector('[data-qm="close"]').onclick = () => finish();        modal.querySelector('[data-qm="add"]').onclick = () => openEditor(bank, null, show);
         modal.querySelector('[data-qm="add-material"]').onclick = () => openMaterialEditor(bank, null, show);
         modal.querySelector('[data-qm="type"]').addEventListener('change', (e) => { state.type = e.target.value; state.page = 1; render(); });
         modal.querySelector('[data-qm="diff"]').addEventListener('change', (e) => { state.difficulty = e.target.value; state.page = 1; render(); });
@@ -165,7 +164,9 @@
         });
 
         render();
-      }
+      },
+      // M-07：Esc 关闭也必须 settle（关闭按钮走 finish()，重复 resolve 无副作用）
+      () => resolve()
     );
     }
 

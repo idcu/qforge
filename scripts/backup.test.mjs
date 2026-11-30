@@ -627,6 +627,59 @@ section('#7 资产包导出与导入共用同一上限（不允许自产不可�
   ok(!!zipErr && /分库|压缩|删除部分图片/.test(zipErr.message), '超限导入文案含可执行下一步');
 }
 
+section('#8 恢复导入：坏文件/坏 JSON 有可读提示，不再「点了没反应」（P1-06）');
+{
+  const toasts = [];
+  const origUI = QB.UIRenderer;
+  const origDoc = globalThis.document;
+  const origFR = globalThis.FileReader;
+  QB.UIRenderer = Object.assign({}, origUI, {
+    toast(msg, kind) { toasts.push({ msg: String(msg), kind: kind }); },
+    closeModal() { },
+    openModal() { },
+    confirmDialog() { return Promise.resolve(false); }
+  });
+  const body = { appendChild() { }, removeChild() { } };
+  globalThis.document = { createElement: () => ({ type: '', accept: '', onclick: null, onchange: null, files: null, click() { } }), body: body };
+
+  // ① 坏 JSON：解析层给出人话，不再是 SyntaxError("Unexpected token …")
+  let badJson = null;
+  try {
+    await QB.Backup.parseBackupFile(new TextEncoder().encode('{"schema":7, broken').buffer);
+  } catch (e) { badJson = e; }
+  ok(!!badJson && /不是合法 JSON/.test(badJson.message), '坏 JSON 文案可读（' + ((badJson && badJson.message) || '') + '）');
+  ok(!!badJson && /\.json\/\.qfbk|重新导出|未被截断/.test(badJson.message), '坏 JSON 文案给出可执行下一步');
+
+  // ② 坏 ZIP（有 PK 头但结构损坏）
+  const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0, 0x41, 0x42, 0x43]);
+  let badZip = null;
+  try { await QB.Backup.parseBackupFile(zipBytes.buffer); } catch (e) { badZip = e; }
+  ok(!!badZip && /备份包无法解析/.test(badZip.message), '坏 ZIP 文案可读（' + ((badZip && badZip.message) || '') + '）');
+
+  // ③ 按钮路径：pickAndRestore 遇到坏文件 → toast 提示 + resolve(null)，不再 unhandled rejection
+  let inputEl = null;
+  globalThis.document.createElement = () => {
+    inputEl = { type: '', accept: '', onclick: null, onchange: null, files: null, click() { } };
+    return inputEl;
+  };
+  class FakeReader {
+    readAsArrayBuffer() { this.result = new TextEncoder().encode('not-a-backup').buffer; this.onload(); }
+  }
+  globalThis.FileReader = FakeReader;
+  const picking = QB.Backup.pickAndRestore();
+  inputEl.files = [{ name: 'bad.json', size: 11 }];
+  inputEl.onchange();
+  const picked = await picking;
+  globalThis.FileReader = origFR;
+  globalThis.document = origDoc;
+  QB.UIRenderer = origUI;
+  eq(picked, null, '坏文件恢复返回 null（不抛到调用方）');
+  eq(toasts.length, 1, '坏文件恢复给出 1 条提示（实测 ' + toasts.length + '）');
+  eq(toasts[0] && toasts[0].kind, 'err', '提示是错误级别');
+  ok(!!toasts[0] && /恢复失败/.test(toasts[0].msg), '提示文案指出「恢复失败」：' + ((toasts[0] && toasts[0].msg) || ''));
+  ok(!!toasts[0] && /不是合法 JSON/.test(toasts[0].msg), '提示含可诊断原因（不是合法 JSON）');
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

@@ -78,6 +78,31 @@
     return tpl.content.firstElementChild || tpl.content.firstChild;
   }
 
+  /**
+   * 由 HTML 构造**全部**顶层节点（L-03：多根 region 不再只保留第一个、静默丢弃其余）。
+   * 只取元素节点：区域是「带 data-region 的块」，空白文本节点与注释不算内容。
+   */
+  function nodesFromHtml(html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    const out = [];
+    const kids = (tpl.content && tpl.content.childNodes) || [];
+    for (let i = 0; i < kids.length; i++) {
+      if (kids[i].nodeType === 1) out.push(kids[i]);
+    }
+    return out;
+  }
+
+  /** 在多个顶层节点里找第一个命中选择器的后代（多根区域的子区域容器可能落在任一根上） */
+  function findIn(nodes, selector) {
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const hit = n && n.querySelector ? n.querySelector(selector) : null;
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   /** 按容器名（`into`）把子区域分组，保持声明顺序并去重同 key */
   function groupSub(sub) {
     const groups = new Map();
@@ -92,11 +117,11 @@
     return groups;
   }
 
-  /** 首次把子区域内容挂载进 region 节点内的各容器（`[data-sub="into"]`） */
-  function mountSub(node, region) {
-    if (!node || !region.sub) return;
+  /** 首次把子区域内容挂载进区域节点内的各容器（`[data-sub="into"]`；nodes 为区域的顶层节点数组） */
+  function mountSub(nodes, region) {
+    if (!nodes || !nodes.length || !region.sub) return;
     groupSub(region.sub).forEach((list, name) => {
-      const box = node.querySelector('[data-sub="' + name + '"]');
+      const box = findIn(nodes, '[data-sub="' + name + '"]');
       if (!box) return;
       box.textContent = '';
       const map = Object.create(null);
@@ -116,11 +141,11 @@
    * 子区域数量/顺序发生变化（罕见，如整卷题数变动）才整容器重建。
    * @returns {boolean} 是否有子节点被替换
    */
-  function syncSub(node, region) {
-    if (!node || !region.sub) return false;
+  function syncSub(nodes, region) {
+    if (!nodes || !nodes.length || !region.sub) return false;
     let changedAny = false;
     groupSub(region.sub).forEach((list, name) => {
-      const box = node.querySelector('[data-sub="' + name + '"]');
+      const box = findIn(nodes, '[data-sub="' + name + '"]');
       if (!box) return;
       const map = box.__sub || (box.__sub = Object.create(null));
       const have = Object.keys(map);
@@ -153,15 +178,21 @@
     return changedAny;
   }
 
-  /** 由区域规格构造顶层节点：有子区域时按 frame 建帧再挂载子区域 */
-  function buildRegion(r) {
-    const el = nodeFromHtml(contentOf(r));
-    if (el && r.sub) mountSub(el, r);
-    return el;
+  /** 由区域规格构造顶层节点数组：有子区域时按 frame 建帧再挂载子区域；多根全部保留 */
+  function buildNodes(r) {
+    const nodes = nodesFromHtml(contentOf(r));
+    if (r.sub) mountSub(nodes, r);
+    return nodes;
   }
 
   /**
    * 把区域数组增量应用到 root：仅重建内容变化的区域，未变区域保持原节点。
+   *
+   * 两阶段（L-03：整批提交，不产生半更新）：
+   *   阶段 1 只读：采集上次快照 + 把所有「需要新建」的区域先建好（HTML 解析可能抛错）；
+   *   阶段 2 写入：移除/移动/替换。构建阶段一旦抛错，root 一个节点都没动过，
+   *   由调用方（app render 的顶层 catch）统一提示，界面保留上一次的完整渲染。
+   *
    * @param {Element} root 容器（如 #view）
    * @param {Array} regions 本次区域数组
    * @returns {{order:string[], changed:string[], unchanged:string[], removed:string[]}}
@@ -170,45 +201,68 @@
     const list = normalize(regions);
     if (!root) return { order: [], changed: [], unchanged: [], removed: [] };
 
-    // 1. 采集现有区域节点与其上次渲染内容（存于节点自定义属性，避免再序列化）
+    // 1. 采集现有区域节点（多根区域按 key 归组，保持文档顺序）与上次渲染内容
     const prev = Object.create(null);
     const els = Object.create(null);
     Array.prototype.forEach.call(root.children, (el) => {
       const k = el.getAttribute && el.getAttribute('data-region');
-      if (k) { prev[k] = el.__regionHtml; els[k] = el; }
+      if (!k) return;
+      prev[k] = el.__regionHtml;
+      (els[k] || (els[k] = [])).push(el);
     });
 
     const result = plan(prev, list);
 
-    // 2. 移除已消失的区域，以及任何无标记的遗留节点（例如从「整块回填」视图切过来）
+    // 2. 构建阶段（不触碰 root）：先把所有需要新建的区域建好，多根按全部顶层节点保留
+    const built = Object.create(null);
+    list.forEach((r) => {
+      const cur = els[r.key];
+      if (cur && cur.length && prev[r.key] === contentOf(r)) return;
+      const nodes = buildNodes(r);
+      nodes.forEach((n) => {
+        if (n.setAttribute) n.setAttribute('data-region', r.key); // 让下次 patch 能按 key 认领（含多根）
+        n.__regionHtml = contentOf(r);
+      });
+
+      built[r.key] = nodes;
+    });
+
+    // 3. 移除已消失的区域，以及任何无标记的遗留节点（例如从「整块回填」视图切过来）
     result.removed.forEach((k) => {
-      const el = els[k];
-      if (el && el.parentNode === root) root.removeChild(el);
+      (els[k] || []).forEach((el) => {
+        if (el.parentNode === root) root.removeChild(el);
+      });
       delete els[k];
     });
     Array.prototype.slice.call(root.children).forEach((el) => {
       if (!el.getAttribute || !el.getAttribute('data-region')) root.removeChild(el);
     });
 
-    // 3. 按本次顺序就位：变化的区域重建，未变的原位保留（保住焦点/滚动/<details> 展开态）
-    let cursor = root.firstElementChild;
+    // 4. 按本次顺序就位：变化的区域整块换新，未变的原位保留（保住焦点/滚动/<details> 展开态）
+    let cursor = root.firstChild;
     list.forEach((r) => {
-      const el = els[r.key];
+      const cur = els[r.key] || [];
       const content = contentOf(r);
-      if (el && prev[r.key] === content) {
-        if (el !== cursor) root.insertBefore(el, cursor); // 顺序变化时移动，不重建
-        cursor = el.nextElementSibling;
-        if (r.sub) syncSub(el, r); // 帧未变：仅同步子区域（答题卡格级增量）
+      if (cur.length && prev[r.key] === content) {
+        cur.forEach((n) => {
+          if (n === cursor) { cursor = n.nextSibling; return; }
+          if (n.parentNode === root) root.insertBefore(n, cursor); // 顺序变化时移动，不重建
+          cursor = n.nextSibling;
+        });
+        if (r.sub) syncSub(cur, r); // 帧未变：仅同步子区域（答题卡格级增量）
         return;
       }
-      const made = buildRegion(r);
-      if (!made) return;
-      made.__regionHtml = content;
-      if (el && el.parentNode === root) root.replaceChild(made, el);
-      else if (cursor) root.insertBefore(made, cursor);
-      else root.appendChild(made);
-      els[r.key] = made;
-      cursor = made.nextElementSibling;
+      const nodes = built[r.key] || [];
+      const anchor = cur.length ? cur[0] : cursor;
+      nodes.forEach((n) => {
+        if (anchor) root.insertBefore(n, anchor);
+        else root.appendChild(n);
+      });
+      cur.forEach((n) => {
+        if (n.parentNode === root) root.removeChild(n);
+      });
+      els[r.key] = nodes;
+      cursor = nodes.length ? nodes[nodes.length - 1].nextSibling : anchor;
     });
 
     return result;

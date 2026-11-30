@@ -1,7 +1,3 @@
-/**
- * 导入适配器·表格层：CSV/XLSX 表头别名、matchHeader 与 tableToQuestions（含材料题多行块）。
- * 从 adapters.js 原样迁出，逐符号挂到 QB.AdaptersTable；字段解析复用 QB.AdaptersNormalize。
- */
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});

@@ -96,9 +96,11 @@ section('跨标签 storage 事件');
   ls.removeItem('qb:k-ext');
   S._handleExternalChange({ key: 'qb:k-ext', newValue: null });
   eq(S.get('k-ext', 'gone'), 'gone', '外部删除使缓存失效');
-  // 不相关键忽略
+  // 不相关键忽略：磁盘被旁路改成 8，只有「误清缓存」才会读到 8
+  S.setSync('k-keep', { v: 7 });
+  ls.setItem('qb:k-keep', JSON.stringify({ v: 8 }));
   S._handleExternalChange({ key: 'other:x', newValue: '1' });
-  ok(true, '非本前缀事件不报错');
+  eq(S.get('k-keep').v, 7, '非本前缀事件不惊动已有缓存（清缓存会读到磁盘上的 8）');
   S.clearAll();
 }
 
@@ -743,6 +745,139 @@ section('#5 交卷幂等：清会话失败不产生重复历史');
 
   QB.History.add = origAdd;
   QB.ProgressSaver.clear = origClear;
+}
+
+section('P1-01 评分日志 FIFO 损坏态：首段缺失不得让 first 无上界递增（M-01）');
+{
+  S.clearAll();
+  // 清单声称 20101 条（> REVLOG_MAX=20000），但段 0..104 全部缺失，只有尾段 105 有数据。
+  // 旧实现从 first=0 起逐段跳空、first 无上界递增、overflow 永不减少 → 死循环。
+  S.setSync(QB.KEYS.revlogSeg(105), [{ id: 'rl-keep', t: 1, h: 'h-old', r: 3 }]);
+  S.setSync(QB.KEYS.revlogMeta, { v: 2, segSize: 200, first: 0, last: 105, count: 20101 });
+  const t0 = Date.now();
+  await QB.DB.revlog.append([{ t: 2, h: 'h-new', r: 3 }]);
+  const cost = Date.now() - t0;
+  ok(cost < 2000, '损坏态下 append 不挂死（实测 ' + cost + 'ms < 2000ms）');
+  const m1 = S.get(QB.KEYS.revlogMeta);
+  eq(m1.first, 105, '清单按落盘实际重建：first 落在唯一有数据的尾段');
+  eq(m1.last, 105, 'last 与 first 一致');
+  eq(m1.count, 2, '计数改为实际条数（既有 1 + 新 1），不再保留虚高的 20101');
+  const list1 = QB.DB.revlog.list();
+  eq(list1.length, 2, 'list 与清单一致：损坏态既不丢既有日志也不丢新日志');
+  eq(list1[0].id, 'rl-keep', '既有条目前后顺序保持');
+
+  // 空窗口损坏：清单声称 30000 条但唯一分段不存在；不得为了「裁到上限」把刚写入的日志删掉
+  S.clearAll();
+  S.setSync(QB.KEYS.revlogMeta, { v: 2, segSize: 200, first: 0, last: 0, count: 30000 });
+  await QB.DB.revlog.append([{ t: 3, h: 'h-only', r: 3 }]);
+  const m2 = S.get(QB.KEYS.revlogMeta);
+  eq(m2.count, 1, '唯一分段的清单被重建为 1 条');
+  eq(m2.first, 0, 'first 归零');
+  eq(QB.DB.revlog.list().length, 1, '本次追加的日志仍在（未被裁剪吞掉）');
+
+  // 健康布局仍按 FIFO 裁剪：整段裁掉时 first 前进、count 恒为上限
+  S.clearAll();
+  const cap = QB.RevlogStore.MAX;
+  const big = [];
+  for (let i = 0; i < cap; i++) big.push({ id: 'rl' + i, t: i, h: 'h' + (i % 7), r: 3 });
+  QB.RevlogStore.replaceAll(big);
+  const extra = [];
+  for (let i = 0; i < 201; i++) extra.push({ t: cap + i, h: 'h-cap', r: 3 });
+  await QB.DB.revlog.append(extra);
+  const m3 = S.get(QB.KEYS.revlogMeta);
+  eq(m3.count, cap, '健康布局：超出上限后计数仍等于上限');
+  eq(m3.first, 1, '健康布局：首段整段裁掉后 first 前进 1');
+  const list3 = QB.DB.revlog.list();
+  eq(list3.length, cap, '健康布局：裁剪后总条数恒为上限');
+  eq(list3[0].id, 'rl201', '裁剪位置正确：首条变为第 202 条（rl200 + 1）');
+  S.clearAll();
+}
+
+section('P1-13 多键落盘部分失败：已落盘键逐键出队、未落盘键保留（M-16）');
+{
+  S.clearAll();
+  const rawSet = ls.setItem.bind(ls);
+  ls.setItem = (k, v) => {
+    if (k === 'qb:mp-2') { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; }
+    return rawSet(k, v);
+  };
+  S.set('mp-1', { v: 1 });
+  S.set('mp-2', { v: 2 });
+  S.set('mp-3', { v: 3 });
+  let threw = null;
+  try { S.forceSync(); } catch (e) { threw = e; }
+  ls.setItem = rawSet;
+
+  ok(threw !== null, '部分失败仍然抛错（不假成功）');
+  const partial = (threw && threw.storagePartial) || {};
+  eq((partial.committed || []).join(','), 'mp-1', '已落盘键在错误上可见（committed=[mp-1]）');
+  eq(partial.failedKey, 'mp-2', '指认首个失败键');
+  eq((partial.remaining || []).slice().sort().join(','), 'mp-2,mp-3', '未落盘键列在 remaining');
+  eq(JSON.parse(ls.getItem('qb:mp-1')).v, 1, '磁盘上确实只有 mp-1');
+  eq(ls.getItem('qb:mp-2'), null, 'mp-2 未落盘');
+  eq(S._pending.has('mp-1'), false, '已落盘的键出队（重试不重写已成功的键）');
+  ok(S._pending.has('mp-2') && S._pending.has('mp-3'), '未落盘的键留在待写队列');
+
+  S.forceSync();
+  eq(JSON.parse(ls.getItem('qb:mp-2')).v, 2, '恢复后 mp-2 落盘');
+  eq(JSON.parse(ls.getItem('qb:mp-3')).v, 3, '恢复后 mp-3 落盘');
+  eq(S._pending.size, 0, '全部落盘后待写队列清空');
+  S.clearAll();
+}
+
+section('P1-13 落盘失败重试：指数退避 + 次数上限（M-17）');
+{
+  S.clearAll();
+  const rawSet = ls.setItem.bind(ls);
+  const attempts = [];
+  ls.setItem = (k, v) => {
+    if (k === 'qb:backoff') {
+      attempts.push(attempts.length + 1);
+      const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e;
+    }
+    return rawSet(k, v);
+  };
+  const savedPolicy = S.__retryPolicy;
+  S.__retryPolicy = { base: 10, maxDelay: 40, limit: 3 };
+  S.set('backoff', { v: 1 });
+  await new Promise((r) => setTimeout(r, 400));
+  S.__retryPolicy = savedPolicy;
+  ls.setItem = rawSet;
+
+  eq(attempts.length, 3, '达到上限后停止自动重试（实测 ' + attempts.length + ' 次，不再每 200ms 空转）');
+  ok(S._pending.has('backoff'), '停止自动重试后待写数据仍保留');
+  ok(!!S.lastError, 'lastError 已记录（可观测，不静默）');
+  S.forceSync();
+  eq(JSON.parse(ls.getItem('qb:backoff')).v, 1, '上限只停自动重试：强制落盘仍能写入');
+  eq(S._writeFailStreak, 0, '成功落盘后失败计数复位');
+  S.clearAll();
+}
+
+section('P1-13 原文解析失败：可诊断信号而非「键不存在」（M-19）');
+{
+  S.clearAll();
+  const writeErrBefore = S.lastError;
+  const seen = [];
+  const off = S.onReadError((e) => seen.push(e));
+  ls.setItem('qb:bad-json', '{"v":1');
+  const v = S.get('bad-json', 'default');
+  eq(v, 'default', '解析失败仍返回默认值（不把异常抛给上层）');
+  eq(seen.length, 1, '读失败通道通知一次');
+  const e1 = seen[0] || {};
+  eq(e1.code, 'STORAGE_PARSE_FAILED', '错误码明确（STORAGE_PARSE_FAILED）');
+  eq(e1.key, 'bad-json', '错误携带键名');
+  eq(e1.rawLength, 6, '错误携带原文长度');
+  eq(S.parseFailures, 1, '累计解析失败次数 +1');
+  ok(S.lastParseError === e1, 'lastParseError 记录最近一次');
+  ok(S.lastError === writeErrBefore, '解析失败不占用写失败通道（不会报成「存储已满」）');
+
+  S.getFresh('bad-json', null);
+  eq(seen.length, 2, 'getFresh（写前重读）同样可诊断');
+
+  S.get('no-such-key', 'd');
+  eq(seen.length, 2, '键不存在不报解析失败');
+  off();
+  S.clearAll();
 }
 
 console.log('\n================ 汇总 ================');

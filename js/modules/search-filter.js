@@ -6,26 +6,42 @@
   const QB = (global.QB = global.QB || {});
 
   /**
-   * 检索用文本（公共纯函数）：题干 + 选项 + 答案/填空/参考答案 + 解析 + 材料 + 分类 + 标签，
-   * 材料题递归子问题。判分与去重基于原始文本，这里只做归一后的拼接。
+   * 检索文本按题目对象身份缓存（唯一实现见 QB.searchText）。
+   * 搜索页每次按键都在同一批 `State.allQuestions` 对象上重过滤，缓存后只为「首次见到的题目」
+   * 付归一成本；仓储层编辑是整体替换对象（update/create 生成新对象），不存在原地改字段后
+   * 复用同一引用的情况。需要整体作废时调用 `clearCache()`。
    */
+  let memo = new WeakMap();
+  const cacheStats = { built: 0, hits: 0 };
+
   function haystack(q) {
-    if (!q) return '';
-    const parts = [
-      q.question, q.analysis, q.category, (q.tags || []).join(' '),
-      q.answer, q.reference_answer, q.material,
-      (q.options || []).map((o) => (o.letter || '') + ' ' + (o.text || '')).join(' '),
-      (q.blanks || []).map((b) => b.answer || b).join(' ')
-    ];
-    (q.children || []).forEach((c) => parts.push(haystack(c)));
-    return QB.normalizeAnswer(parts.filter(Boolean).join(' '));
+    if (!q || typeof q !== 'object') return QB.searchText(q);
+    const hit = memo.get(q);
+    if (hit !== undefined) {
+      cacheStats.hits++;
+      return hit;
+    }
+    const text = QB.searchText(q);
+    memo.set(q, text);
+    cacheStats.built++;
+    return text;
   }
 
   QB.SearchFilter = {
     haystack,
+    /** 清空检索文本缓存（题目被原地改写后手动调用） */
+    clearCache() {
+      memo = new WeakMap();
+      cacheStats.built = 0;
+      cacheStats.hits = 0;
+    },
+    /** 缓存读数（测试用）：built=归一计算次数，hits=命中次数 */
+    cacheStats() {
+      return { built: cacheStats.built, hits: cacheStats.hits };
+    },
     /** 关键词匹配（题干/选项/答案/参考答案/解析/材料/分类/标签；材料题递归子问题） */
     search(questions, keyword) {
-      const kw = QB.normalizeAnswer(keyword, { stripPunctuation: false });
+      const kw = QB.searchKey(keyword);
       if (!kw) return (questions || []).slice();
       return (questions || []).filter((q) => haystack(q).indexOf(kw) >= 0);
     },

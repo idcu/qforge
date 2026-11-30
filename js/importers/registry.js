@@ -136,8 +136,27 @@
 
     const parser = chooseParser(ext, input);
     if (!parser) throw new Error('无法识别 .' + ext + ' 的具体格式（没有解析器接受该内容）');
-    const result = await parser.parse(input);
-    const validated = QB.Adapters.validateQuestions(result.questions || []);
+    // P1-12：解析阶段可能已写图片资产（qbk/docx/apkg），但结果未必落库（校验/容量/重复/取消）。
+    // Assets 记账「本次新建」的 id：解析抛错当场回收，成功则随结果返回，未落库由 data-io 回收。
+    const trackable = !!(QB.Assets && typeof QB.Assets.startTracking === 'function');
+    if (trackable) QB.Assets.startTracking();
+    let result;
+    try {
+      result = await parser.parse(input);
+    } catch (e) {
+      if (trackable) {
+        try { await QB.Assets.endTrack(true); } catch (e2) { /* 回收失败不掩盖解析错误 */ }
+      }
+      throw e;
+    }
+    const assetIds = trackable ? await QB.Assets.endTrack(false) : [];
+    let validated;
+    try {
+      validated = QB.Adapters.validateQuestions(result.questions || []);
+    } catch (e) {
+      for (const id of assetIds) { try { await QB.Assets.remove(id); } catch (e2) { /* 回收失败不掩盖校验错误 */ } }
+      throw e;
+    }
     // 解析器附加元数据（.qbk 清单/校验和）必须在此统一透传：下游 data-io 只依赖
     // result.meta.manifest 识别重复导入，各调用方不得自行再嗅解析器私有字段。
     return {
@@ -148,7 +167,9 @@
       format: result.format || ext,
       stats: validated.stats,
       ext: ext,
-      meta: result.meta || null
+      meta: result.meta || null,
+      // 本次解析新建的资产 id（未落库时由 data-io 回收；导入前已存在的去重资产不在其中）
+      assetIds: assetIds
     };
   }
 

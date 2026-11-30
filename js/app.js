@@ -474,10 +474,34 @@
     }
   }
 
+  /**
+   * L-01：记下搜索框的选区。重渲染会把输入框整个重建，不还原的话光标被甩到行尾
+   * （在中间改字时每敲一个字跳一次）。只对搜索框、且支持选区的输入生效。
+   */
+  function captureSearchCaret(active) {
+    if (!(active && active.getAttribute && active.getAttribute('data-action') === 'search-input')) return null;
+    if (active.selectionStart == null) return null;
+    return {
+      start: active.selectionStart,
+      end: active.selectionEnd == null ? active.selectionStart : active.selectionEnd
+    };
+  }
+
+  /** L-01：按重渲染前记下的选区还原；长度不够时夹到末尾。input 类型不支持选区时静默忽略。 */
+  function restoreSearchCaret(el, caret) {
+    if (!el) return;
+    el.focus();
+    const len = el.value == null ? 0 : el.value.length;
+    const start = caret ? Math.min(caret.start, len) : len;
+    const end = caret ? Math.min(caret.end, len) : start;
+    try { el.setSelectionRange(start, end); } catch (e) { /* input 类型不支持时忽略 */ }
+  }
+
   async function renderView() {
     const seq = ++renderSeq;
     const active = document.activeElement;
     const wasSearch = !!(active && active.getAttribute && active.getAttribute('data-action') === 'search-input');
+    const caret = wasSearch ? captureSearchCaret(active) : null;
 
     await loadBankData();
     if (seq !== renderSeq) return; // 期间已发起更新的渲染，本次结果过期
@@ -506,14 +530,7 @@
     syncScrollButtons();         // 依滚动位置/当前视图切换「回到顶部/直达底部」按钮显隐
     updateStatus();
 
-    if (wasSearch) {
-      const el = view().querySelector('[data-action="search-input"]');
-      if (el) {
-        el.focus();
-        const v = el.value;
-        try { el.setSelectionRange(v.length, v.length); } catch (e) { /* ignore */ }
-      }
-    }
+    if (wasSearch) restoreSearchCaret(view().querySelector('[data-action="search-input"]'), caret);
   }
 
 
@@ -766,8 +783,9 @@
     }
 
     // 考试防作弊信号：统计切出页面次数（仅记录与结果提示，不做拦截）
+    // 回到前台时补算考试计时：后台标签页的 setInterval 被节流，到期不能只等下一次 tick（L-14）
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) return;
+      if (!document.hidden) { QB.QuizSession.catchUpTimer(); return; }
       const m = State.quizMeta;
       if (State.view === 'quiz' && State.engine && State.engine.mode === 'exam' && m && !m.locked) {
         m.focusLeaves = (m.focusLeaves || 0) + 1;
@@ -861,6 +879,11 @@
     // 这里只负责不让失败停留在 console —— 复用后台错误提示，正常路径不产生任何提示。
     if (QB.Storage && typeof QB.Storage.onWriteError === 'function') {
       QB.Storage.onWriteError(function (e) { notifyBackgroundError('本地写入失败', e); });
+    }
+    // M-19：本地原文损坏（JSON 解析失败）要与「这条键没有数据」区分开。
+    // 走独立的读失败通道，提示的是「数据损坏 + 键名」，不是「存储已满」。
+    if (QB.Storage && typeof QB.Storage.onReadError === 'function') {
+      QB.Storage.onReadError(function (e) { notifyBackgroundError('本地数据损坏', e); });
     }
     // C007：IDB 回落必须可见。隐私模式/IDB 不可用/读取失败时，不能表现为「空库且无提示」；
     // 文案来自 QB.UIRenderer.fallbackBanner（三类规范原因，纯文本写入状态栏并弹一次）。

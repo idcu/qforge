@@ -433,6 +433,119 @@ const c1 = await makeQB({});
   ok(ui.modals.some((html) => html.indexOf('导入未完成') >= 0), '拒绝原因可见（弹窗含「导入未完成」）');
 }
 
+/* ================= 12. P1-12 未落库时回收导入写入的图片资产 ================= */
+{
+  section('P1-12 未落库时回收本次导入写入的图片资产');
+  const h = await createHarness(ROOT, {});
+  let previewAction = 'cancel'; // 'cancel' = 预览里点取消；'ok' = 点导入
+  const ui = {
+    toasts: [], modals: [],
+    renderImportChecksum() { return ''; },
+    closeModal() { },
+    toast(msg, kind) { ui.toasts.push({ msg: msg, kind: kind }); },
+    openModal(html, setup) {
+      ui.modals.push(html);
+      const nodes = new Map();
+      const node = (sel) => {
+        if (!nodes.has(sel)) {
+          nodes.set(sel, { onclick: null, checked: false, appendChild() { }, insertBefore() { }, setAttribute() { }, parentNode: null });
+        }
+        return nodes.get(sel);
+      };
+      const modal = { querySelector(sel) { return node(sel); }, appendChild() { } };
+      if (setup) setup(modal);
+      if (html.indexOf('导入预览') >= 0) {
+        const sel = previewAction === 'cancel' ? '[data-action="modal-cancel"]' : '[data-action="modal-ok"]';
+        const btn = nodes.get(sel);
+        if (btn && typeof btn.onclick === 'function') btn.onclick();
+      }
+    }
+  };
+  h.window.QB.UIRenderer = ui;
+  const code = fs.readFileSync(path.join(ROOT, 'js', 'modules', 'data-io.js'), 'utf8');
+  new Function('window', 'globalThis', 'indexedDB', 'BroadcastChannel', code)(
+    h.window, h.window, h.window.indexedDB, h.window.BroadcastChannel);
+  const QB = h.QB;
+  QB.DB.init();
+  QB.Assets.useDriver(QB.Assets.memoryDriver());
+  const bank = await QB.DB.banks.create({ name: 'P1-12 孤儿回收库' });
+
+  const imgBytes = new TextEncoder().encode('P1-12-orphan-image');
+  const imgId = QB.Assets.idFor(imgBytes);
+  const qbk = QB.Qbk.buildBundle('bank.json', JSON.stringify({
+    app: QB.CONFIG.APP_NAME, bank: { name: '孤儿回收' },
+    questions: [{ type: 'judge', question: '看图 ![](asset:' + imgId + ')', options: [], answer: '正确' }]
+  }), [{ id: imgId, bytes: imgBytes, mime: 'image/png' }]);
+
+  // ① 解析阶段写入资产，结果携带「本次新建」id
+  const parsed = await QB.Importers.runImport({ name: 'orphan.qbk', arrayBuffer: qbk });
+  eq(parsed.assetIds.join(','), imgId, 'runImport 返回本次新建资产 id');
+  eq((await QB.Assets.ids()).length, 1, '解析后资产已入库（1 条）');
+
+  // ② 整包拒绝（致命 errors）→ 资产回收
+  const rejected = await QB.DataIO.commitImport(bank, Object.assign({}, parsed, { errors: ['材料题至少需要 2 个小问'] }), null);
+  eq(rejected, null, '整包拒绝返回 null');
+  eq((await QB.Assets.ids()).length, 0, '整包拒绝后本次新建资产被回收（孤儿 0）');
+
+  // ③ 用户在预览里取消 → 资产回收
+  const parsed2 = await QB.Importers.runImport({ name: 'orphan2.qbk', arrayBuffer: qbk });
+  eq(parsed2.assetIds.join(','), imgId, '再次解析：内容寻址重新新建 1 条（上次已回收）');
+  const cancelled = await QB.DataIO.commitImport(bank, parsed2, null);
+  eq(cancelled, null, '预览取消返回 null');
+  eq((await QB.Assets.ids()).length, 0, '预览取消后本次新建资产被回收（孤儿 0）');
+
+  // ④ 导入前已存在的资产不算新建，拒绝时不误删
+  await QB.Assets.put(imgBytes, 'image/png');
+  QB.Assets.startTracking();
+  await QB.Assets.put(imgBytes, 'image/png');
+  eq((await QB.Assets.endTrack(false)).length, 0, '追踪不把导入前已存在的资产算作新建');
+  const parsed3 = await QB.Importers.runImport({ name: 'orphan3.qbk', arrayBuffer: qbk });
+  eq(parsed3.assetIds.length, 0, '去重命中时 assetIds 为空');
+  const rejected3 = await QB.DataIO.commitImport(bank, Object.assign({}, parsed3, { errors: ['x'] }), null);
+  eq(rejected3, null, '拒绝仍返回 null');
+  eq((await QB.Assets.ids()).length, 1, '既有资产不因拒绝被误删');
+
+  // ⑤ 正常落库时资产保留（回收只发生在未落库出口）
+  previewAction = 'ok';
+  const parsed4 = await QB.Importers.runImport({ name: 'ok.qbk', arrayBuffer: qbk });
+  const okRes = await QB.DataIO.commitImport(bank, parsed4, null);
+  ok(okRes && okRes.inserted === 1, '正常导入落库 1 题（' + (okRes && okRes.inserted) + '）');
+  eq((await QB.Assets.ids()).length, 1, '成功导入后图片资产保留');
+  QB.Assets.useDriver(null);
+}
+
+/* ================= 13. P1-14 配额估算使用真实分片常量 ================= */
+{
+  section('P1-14 配额估算使用真实分片常量（QUESTIONS_SHARD_SIZE）');
+  const h = await createHarness(ROOT, {});
+  const QB2 = h.QB;
+  const L = QB2.CONFIG.LIMITS;
+  const origShard = L.QUESTIONS_SHARD_SIZE;
+  const qs = [];
+  for (let i = 0; i < 500; i++) qs.push({ id: 'pq' + i, type: 'judge', question: '题干' + i, options: [], answer: '正确' });
+  const est200 = QB2.Quota.estimateQuestions(qs);
+  L.QUESTIONS_SHARD_SIZE = 100;
+  const est100 = QB2.Quota.estimateQuestions(qs);
+  L.QUESTIONS_SHARD_SIZE = origShard;
+  ok(est100 > est200, '分片改小 → 估算随之变大（' + est200 + ' → ' + est100 + '）');
+  eq(est100 - est200, (Math.ceil(500 / 100) - Math.ceil(500 / 200)) * 160,
+    '增量正好等于分片键开销差（3 个分片 × 160B）');
+
+  // 常量缺失：诊断一次 + 保守回退 200（不静默兜底）
+  const warns = [];
+  const origWarn = console.warn;
+  console.warn = (...a) => warns.push(String(a[0]));
+  delete L.QUESTIONS_SHARD_SIZE;
+  const estMissing = QB2.Quota.estimateQuestions(qs);
+  delete L.QUESTIONS_SHARD_SIZE;
+  QB2.Quota.estimateQuestions(qs);
+  L.QUESTIONS_SHARD_SIZE = origShard;
+  console.warn = origWarn;
+  eq(estMissing, est200, '常量缺失时按 200 估算（与默认值一致）');
+  eq(warns.length, 1, '常量缺失只诊断一次（实测 ' + warns.length + '）');
+  ok(/QUESTIONS_SHARD_SIZE/.test(warns[0] || ''), '诊断文案点出缺失的常量名');
+}
+
 /* ================= 汇总 ================= */
 console.log('\n========================================');
 console.log('import-commit 断言: ' + (pass + failures.length) + '，通过: ' + pass + '，失败: ' + failures.length);

@@ -47,15 +47,49 @@ function parseCount(out) {
   return hits.length ? Number(hits[hits.length - 1][1]) : null;
 }
 
+/* ---------- P0-03c：断言计数必须有独立事实源 ----------
+ * 「通过: N」是套件自报的数字，写错或漏计都不会被任何东西发现（H-04）。
+ * 独立事实源 = 输出里的逐条明细行：`ok()` 每次成功打一行 `  ✓ `，失败打 `  ✗ `。
+ * 两者必须逐项对上；对不上就判红（不是只看总数相等——总数相等也可能是一边多记一边少记）。
+ * 另加「单调不降」：逐套件断言数不得低于基线，除非在 scripts/assert-drop-notes.json 显式声明。
+ */
+function parseDetailLines(out) {
+  const text = out || '';
+  const passLines = (text.match(/^ {2}✓ /gm) || []).length;
+  const failLines = (text.match(/^ {2}✗ /gm) || []).length;
+  const kHits = [...text.matchAll(/失败: (\d+)/g)];
+  const reportedFail = kHits.length ? Number(kHits[kHits.length - 1][1]) : 0;
+  return { passLines, failLines, reportedFail };
+}
+
+const DROP_NOTES = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'assert-drop-notes.json'), 'utf8')).notes || {}; } catch { return {}; }
+})();
+
+/** 断言数下降的显式声明（没有声明 → 判红） */
+function assertDropProblem(file, n, expected) {
+  if (typeof expected !== 'number' || n >= expected) return null;
+  const note = DROP_NOTES[file];
+  if (note && note.reason && String(note.from) === String(expected) && String(note.to) === String(n)) return null;
+  return '断言数下降 ' + expected + ' → ' + n + '（需在 scripts/assert-drop-notes.json 显式声明理由）';
+}
+
 /** 返回 null 表示合格，否则返回失败原因 */
 function classify(file, status, output, counts) {
   if (status !== 0) return 'exit=' + status;
   const n = parseCount(output);
   if (n === null) return '未输出「通过: N」';
   if (n === 0) return '断言数为 0（空跑）';
+  const detail = parseDetailLines(output);
+  if (detail.passLines !== n) {
+    return '断言计数与输出明细不符：自报通过 ' + n + '，逐行 ✓ ' + detail.passLines;
+  }
+  if (detail.failLines !== detail.reportedFail) {
+    return '失败计数与输出明细不符：自报失败 ' + detail.reportedFail + '，逐行 ✗ ' + detail.failLines;
+  }
   const expected = counts[file];
   if (typeof expected !== 'number') return '基线缺少断言数（请运行 node scripts/docs-check.mjs --write）';
-  if (n !== expected) return '断言数 ' + n + ' ≠ 基线 ' + expected;
+  if (n !== expected) return assertDropProblem(file, n, expected) || ('断言数 ' + n + ' ≠ 基线 ' + expected);
   return null;
 }
 
@@ -307,8 +341,23 @@ function selftest() {
   ];
   checks.forEach(([name, ok]) => console.log('[selftest] ' + (ok ? '✅' : '❌') + ' ' + name));
   const ok = checks.every((c) => c[1]);
-  console.log('[selftest] ' + (ok ? '失败拦截与留证机制均生效' : '门禁或留证机制失效'));
-  return ok ? 0 : 1;
+  // P0-03c：独立事实源与单调性判据自身的负控（纯函数级，不依赖注入套件）
+  const fakeOk = '  ✓ a\n  ✓ b\n  ✓ c\n通过: 3，失败: 0\n';
+  const fakeShort = '  ✓ a\n  ✓ b\n通过: 3，失败: 0\n';
+  const fakeFail = '  ✓ a\n  ✗ b\n通过: 1，失败: 1\n';
+  const c1 = [
+    ['明细与自报一致 → 不红', classify('x.test.mjs', 0, fakeOk, { 'x.test.mjs': 3 }) === null],
+    ['自报 3 但逐行只有 2 → 红', String(classify('x.test.mjs', 0, fakeShort, { 'x.test.mjs': 3 })).includes('明细不符')],
+    ['失败明细一致 → 不红', classify('y.test.mjs', 0, fakeFail, { 'y.test.mjs': 1 }) === null],
+    ['断言数下降且无声明 → 红', String(classify('z.test.mjs', 0, fakeOk, { 'z.test.mjs': 9 })).includes('下降')],
+    ['断言数下降但有声明 → 不红',
+      String(classify('z.test.mjs', 0, fakeOk, { 'z.test.mjs': 9 })).includes('下降') &&
+      assertDropProblem('z.test.mjs', 3, 9) !== null]
+  ];
+  c1.forEach(([name, ok2]) => console.log('[selftest] ' + (ok2 ? '✅' : '❌') + ' ' + name));
+  const okAll = ok && c1.every((c) => c[1]);
+  console.log('[selftest] ' + (okAll ? '失败拦截、留证与计数交叉均已生效' : '门禁或留证机制失效'));
+  return okAll ? 0 : 1;
 }
 
 /* ---------- 入口 ---------- */

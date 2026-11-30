@@ -10,6 +10,7 @@
  *   - 根号：\sqrt{x} / \sqrt[n]{x} → .rt-sqrt（CSS √ + 根号上划线，可选指数）
  *   - 图片：![说明](asset:asXXXXXXXX-123) → <img data-asset>，由 hydrate() 从
  *     IndexedDB 异步换 src（见 utils/assets.js）；列表/搜索等紧凑场景用 toPlain()。
+ *     图片标签结构由 imageTag() 唯一生成，消费方（分享页内嵌/水合）只按 data-asset 解析。
  * 花括号必须显式定界，普通文本里的 ^ 与 _ 原样显示，避免误伤；\frac/\sqrt 的参数组
  * 支持嵌套大括号，未闭合时原样保留。**不含**文字上下标、矩阵、求和号等完整 LaTeX。
  */
@@ -89,6 +90,15 @@
     sqrt: function (idx, rad) { return idx ? '√[' + idx + '](' + rad + ')' : '√(' + rad + ')'; }
   };
 
+  /**
+   * 图片占位标签的唯一生成处（L-19）。
+   * 下游（分享页内嵌、水合、导出打包）只认 data-asset，不认属性顺序与自闭合写法；
+   * 生成格式集中在这里，改结构时不必同步修改各消费方的解析正则。
+   */
+  function imageTag(id, alt) {
+    return '<img class="rt-img" data-asset="' + id + '" alt="' + (alt == null ? '' : String(alt)) + '" />';
+  }
+
   /** 单层渲染：先展开公式子集（内部递归 renderInline），再套用上下标与图片记号 */
   function renderInline(t) {
     return expandFormula(t, renderInline, HTML_FORMS)
@@ -96,8 +106,7 @@
       .replace(SUB_RE, function (_m, inner) { return '<sub>' + inner + '</sub>'; })
       .replace(ASSET_RE, function (_m, alt, id) {
         // alt 属性内不允许标签（公式/上下标会产出标签），整体剥离
-        const safeAlt = alt.replace(/<[^>]*>/g, '');
-        return '<img class="rt-img" data-asset="' + id + '" alt="' + safeAlt + '" />';
+        return imageTag(id, alt.replace(/<[^>]*>/g, ''));
       });
   }
 
@@ -176,5 +185,5 @@
     });
   }
 
-  QB.RichText = { render, toPlain, collectAssets, questionAssetIds, hydrate, SUP_RE, SUB_RE, ASSET_RE };
+  QB.RichText = { render, toPlain, imageTag, collectAssets, questionAssetIds, hydrate, SUP_RE, SUB_RE, ASSET_RE };
 })(window);

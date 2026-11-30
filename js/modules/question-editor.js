@@ -315,6 +315,25 @@
   }
 
   /**
+   * 删除第 idx 个选项后重映射答案字母（L-07）。
+   * 字母是按行位置生成的（A、B、C…），所以删掉一项后：被删的那项从答案里移除，
+   * 它后面的字母整体前移一位。删除未选中的项时答案必须原样保留——
+   * 旧实现一律清空，导致「删个干扰项，正确答案没了」且保存时报「请勾选正确答案」。
+   * @param {string} answer 形如 'AC'
+   * @param {number} idx 被删除选项在列表中的下标
+   * @returns {string}
+   */
+  function remapAnswerAfterDelete(answer, idx) {
+    const letters = QB.normalizeLetters(answer || '').split('');
+    if (idx < 0) return letters.join('');
+    const removed = String.fromCharCode(65 + idx);
+    return letters
+      .filter((l) => l !== removed)
+      .map((l) => (l > removed ? String.fromCharCode(l.charCodeAt(0) - 1) : l))
+      .join('');
+  }
+
+  /**
    * 选项/空位增删的公共实现（普通题与材料小问共用）：
    * 在 draft 上执行增删，返回是否发生了变化；调用方负责重渲染作用域。
    * @param {Element} box 作答区容器（普通题 answerbox / 小问卡片）
@@ -339,7 +358,9 @@
     if (delOpt) {
       const idx = rowIndexOf(delOpt.closest('.qe-optrow'));
       if (draft.options) draft.options.splice(idx, 1);
-      if (type === 'single' || type === 'multi' || type === 'indefinite') draft.answer = '';
+      if (type === 'single' || type === 'multi' || type === 'indefinite') {
+        draft.answer = remapAnswerAfterDelete(draft.answer, idx);
+      }
     }
     if (addBlank) {
       draft.blanks = draft.blanks || [];
@@ -510,6 +531,7 @@
     UI.openModal(materialEditorBody(q), (modal) => {
       const box = modal.querySelector('[data-me="children"]');
       const errBox = modal.querySelector('[data-me="err"]');
+      let saving = false;
       const val = (sel) => { const el = modal.querySelector(sel); return el ? el.value : ''; };
       const collectChild = (card, type) => {
         const t = type || (card.querySelector('[data-cc="type"]') || {}).value || 'single';
@@ -600,27 +622,37 @@
       };
 
       modal.querySelector('[data-me="cancel"]').onclick = () => done();
-      modal.querySelector('[data-me="save"]').onclick = async () => {
-        const built = buildMaterialQuestion({
-          material: val('[data-me="material"]'),
-          question: val('[data-me="question"]'),
-          analysis: val('[data-me="analysis"]'),
-          category: val('[data-me="category"]'),
-          difficulty: val('[data-me="difficulty"]'),
-          tags: val('[data-me="tags"]'),
-          annotation: collectAnnotation(modal, 'me'),
-          children: collectAll()
-        });
-        if (built.errors.length) { errBox.textContent = built.errors.join('；'); return; }
-        const budgetErr = await annotationBudgetError(bank, built.question, existing);
-        if (budgetErr) { errBox.textContent = budgetErr; return; }
+      const saveBtn = modal.querySelector('[data-me="save"]');
+      saveBtn.onclick = async () => {
+        // M-12：与普通题编辑器同一口径的保存防重入（双击只创建/更新一次）。
+        if (saving) return;
+        saving = true;
+        saveBtn.disabled = true;
         try {
-          if (existing) await update(existing.id, built.question, { baseUpdatedAt: existing.updatedAt });
-          else await create(bank.id, built.question);
-          UI.toast(existing ? '材料题已更新' : '材料题已新增', 'ok');
-          done();
-        } catch (ex) {
-          errBox.textContent = '保存失败：' + ex.message;
+          const built = buildMaterialQuestion({
+            material: val('[data-me="material"]'),
+            question: val('[data-me="question"]'),
+            analysis: val('[data-me="analysis"]'),
+            category: val('[data-me="category"]'),
+            difficulty: val('[data-me="difficulty"]'),
+            tags: val('[data-me="tags"]'),
+            annotation: collectAnnotation(modal, 'me'),
+            children: collectAll()
+          });
+          if (built.errors.length) { errBox.textContent = built.errors.join('；'); return; }
+          const budgetErr = await annotationBudgetError(bank, built.question, existing);
+          if (budgetErr) { errBox.textContent = budgetErr; return; }
+          try {
+            if (existing) await update(existing.id, built.question, { baseUpdatedAt: existing.updatedAt });
+            else await create(bank.id, built.question);
+            UI.toast(existing ? '材料题已更新' : '材料题已新增', 'ok');
+            done();
+          } catch (ex) {
+            errBox.textContent = '保存失败：' + ex.message;
+          }
+        } finally {
+          saving = false;
+          saveBtn.disabled = false;
         }
       };
     });
@@ -668,6 +700,7 @@
     UI.openModal(body(), (modal) => {
       const answerbox = modal.querySelector('[data-qe="answerbox"]');
       const errBox = modal.querySelector('[data-qe="err"]');
+      let saving = false;
 
       modal.querySelector('[data-qe="type"]').addEventListener('change', (e) => {
         // 切换题型：保留题干/解析/分类/难度/标签，重建答案区（旧答案在新题型下无意义）
@@ -719,19 +752,31 @@
       };
 
       modal.querySelector('[data-qe="cancel"]').onclick = () => done();
-      modal.querySelector('[data-qe="save"]').onclick = async () => {
-        const data = collectForm(modal, curType);
-        const errs = validate(data);
-        if (errs.length) { errBox.textContent = errs.join('；'); return; }
-        const budgetErr = await annotationBudgetError(bank, data, existing);
-        if (budgetErr) { errBox.textContent = budgetErr; return; }
+      const saveBtn = modal.querySelector('[data-qe="save"]');
+      saveBtn.onclick = async () => {
+        // M-12：保存防重入。保存链路里第一个 await（批注预算读取）就会让出，
+        // 双击/连点会在落库前再次进入同一闭包并创建第二条题目。
+        // 标记同步置位（在 await 之前）挡住重入，按钮同步禁用给用户即时反馈。
+        if (saving) return;
+        saving = true;
+        saveBtn.disabled = true;
         try {
-          if (existing) await update(existing.id, data, { baseUpdatedAt: existing.updatedAt });
-          else await create(bank.id, data);
-          UI.toast(existing ? '题目已更新' : '题目已新增', 'ok');
-          done();
-        } catch (ex) {
-          errBox.textContent = '保存失败：' + ex.message;
+          const data = collectForm(modal, curType);
+          const errs = validate(data);
+          if (errs.length) { errBox.textContent = errs.join('；'); return; }
+          const budgetErr = await annotationBudgetError(bank, data, existing);
+          if (budgetErr) { errBox.textContent = budgetErr; return; }
+          try {
+            if (existing) await update(existing.id, data, { baseUpdatedAt: existing.updatedAt });
+            else await create(bank.id, data);
+            UI.toast(existing ? '题目已更新' : '题目已新增', 'ok');
+            done();
+          } catch (ex) {
+            errBox.textContent = '保存失败：' + ex.message;
+          }
+        } finally {
+          saving = false;
+          saveBtn.disabled = false;
         }
       };
     });

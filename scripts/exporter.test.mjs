@@ -215,6 +215,26 @@ section('CSV 公式注入防护');
   const csv = QB.Exporters.buildContent('csv', payload).content;
   const line = csv.split(/\r\n/).find((l) => l.indexOf('HYPERLINK') >= 0) || '';
   ok(line.indexOf("'=HYPERLINK") >= 0, "以 = 开头的题干导出前置单引号（Excel 不执行公式）");
+
+  // L-24：\t / \r 开头的单元格同样加防护前缀；负数值保持原样（不加前缀）
+  const guardPayload = {
+    kind: 'bank', bank: { name: '前缀集' },
+    entries: [
+      { question: { type: 'judge', question: '\t=1+1', options: [], answer: '正确' }, meta: {} },
+      { question: { type: 'judge', question: '\r=cmd', options: [], answer: '正确' }, meta: {} },
+      { question: { type: 'judge', question: '-5', options: [], answer: '正确' }, meta: {} }
+    ]
+  };
+  const guarded = QB.Exporters.buildContent('csv', guardPayload).content;
+  ok(guarded.indexOf("'\t=1+1") >= 0, '以 \\t 开头的题干导出前置单引号');
+  ok(guarded.indexOf('"\'\r=cmd"') >= 0, '以 \\r 开头的题干导出前置单引号（并整体加引号）');
+  ok(guarded.indexOf("'-5") < 0, '负数值不被加前缀（^\\-\\D 细化保持）');
+
+  const guardedBack = (await QB.CsvImporter.parse({ text: guarded.replace(/^\uFEFF/, ''), fileName: 'guard.csv' })).questions;
+  eq(guardedBack.length, 3, '防护后的 CSV 仍可完整导入 3 题');
+  eq(guardedBack[0].question, "'\t=1+1", '导出再导入不丢内容：仅在开头多出防护单引号（与 = 开头既有行为一致）');
+  eq(guardedBack[1].question, "'\r=cmd", 'CR 开头单元格同样只多出防护单引号');
+  eq(guardedBack[2].question, '-5', '负数值往返保持 -5');
 }
 
 section('CSV 往返：合并解析文本（单列）');

@@ -150,6 +150,143 @@ section('子区域分组：groupSub 按容器归组、去重、剔除不合法�
   eq(DP.groupSub(null).size, 0, 'groupSub(null) → 空分组');
 }
 
+/* ---------------- patch() 的 DOM 写入（L-03） ----------------
+ * patch 需要真实 document；这里给一个只建模「patch 用到的 DOM API」的极小垫片，
+ * HTML 解析用显式树形夹具代替（不实现解析器），断言多根保留与整批提交。 */
+function fakeDocument(htmlMap) {
+  function makeNode(spec) {
+    const attrs = Object.assign({}, spec.attrs || {});
+    const node = {
+      nodeType: 1,
+      parentNode: null,
+      childNodes: [],
+      textContent: spec.text || '',
+      getAttribute(n) { return Object.prototype.hasOwnProperty.call(attrs, n) ? attrs[n] : null; },
+      setAttribute(n, v) { attrs[n] = String(v); },
+      get children() { return node.childNodes.filter((c) => c.nodeType === 1); },
+      get firstElementChild() { return node.childNodes.find((c) => c.nodeType === 1) || null; },
+      get firstChild() { return node.childNodes[0] || null; },
+      get nextSibling() {
+        if (!node.parentNode) return null;
+        const list = node.parentNode.childNodes;
+        const i = list.indexOf(node);
+        return i < 0 ? null : (list[i + 1] || null);
+      },
+      get nextElementSibling() {
+        if (!node.parentNode) return null;
+        const list = node.parentNode.childNodes;
+        for (let i = list.indexOf(node) + 1; i > 0 && i < list.length; i++) {
+          if (list[i].nodeType === 1) return list[i];
+        }
+        return null;
+      },
+      appendChild(c) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = node;
+        node.childNodes.push(c);
+        return c;
+      },
+      insertBefore(c, ref) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        const i = ref ? node.childNodes.indexOf(ref) : -1;
+        if (i < 0) node.childNodes.push(c); else node.childNodes.splice(i, 0, c);
+        c.parentNode = node;
+        return c;
+      },
+      removeChild(c) {
+        const i = node.childNodes.indexOf(c);
+        if (i >= 0) node.childNodes.splice(i, 1);
+        c.parentNode = null;
+        return c;
+      },
+      replaceChild(next, old) {
+        const i = node.childNodes.indexOf(old);
+        if (i >= 0) node.childNodes[i] = next; else node.childNodes.push(next);
+        next.parentNode = node;
+        old.parentNode = null;
+        return old;
+      },
+      querySelector(sel) {
+        const m = /^\[data-sub="([^"]+)"\]$/.exec(sel);
+        if (!m) return null;
+        const walk = (n) => {
+          for (const c of n.childNodes) {
+            if (c.nodeType !== 1) continue;
+            if (c.getAttribute('data-sub') === m[1]) return c;
+            const hit = walk(c);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        return walk(node);
+      }
+    };
+    (spec.children || []).forEach((c) => node.appendChild(makeNode(c)));
+    return node;
+  }
+  return {
+    createElement(tag) {
+      if (tag !== 'template') return makeNode({ tag: tag });
+      const tpl = {
+        content: { childNodes: [] },
+        set innerHTML(html) {
+          const specs = htmlMap[html];
+          if (specs === 'BOOM') throw new Error('解析失败：' + html);
+          tpl.content.childNodes = (specs || []).map(makeNode);
+        }
+      };
+      return tpl;
+    }
+  };
+}
+
+section('L-03：多根 region 全部保留、patch 整批提交（无半更新）');
+{
+  const H = {
+    '<div>A</div><div>B</div>': [{ tag: 'div', text: 'A' }, { tag: 'div', text: 'B' }],
+    '<div>A</div><div>B2</div>': [{ tag: 'div', text: 'A' }, { tag: 'div', text: 'B2' }],
+    '<div>X</div>': [{ tag: 'div', text: 'X' }],
+    '<div>X2</div>': [{ tag: 'div', text: 'X2' }],
+    '<div>Y</div>': [{ tag: 'div', text: 'Y' }],
+    '<div>Y2</div>': 'BOOM'
+  };
+  globalThis.document = fakeDocument(H);
+
+  const root = document.createElement('div');
+  const multi = [{ key: 'multi', html: '<div>A</div><div>B</div>' }];
+  DP.patch(root, multi);
+  eq(root.children.length, 2, '多根 region 的两个顶层节点都插入（旧实现只保留第一个）');
+  eq(root.children[0].textContent + '/' + root.children[1].textContent, 'A/B', '多根按声明顺序就位');
+  ok(root.children.every((el) => el.getAttribute('data-region') === 'multi'), '每个根都标记同一区域 key（供下次认领）');
+
+  const first = root.children[0];
+  DP.patch(root, [{ key: 'multi', html: '<div>A</div><div>B</div>' }]);
+  ok(root.children.length === 2 && root.children[0] === first, '内容未变：多根原节点保留（不重建）');
+
+  DP.patch(root, [{ key: 'multi', html: '<div>A</div><div>B2</div>' }]);
+  eq(root.children.length, 2, '内容变化：仍是两根（不丢根）');
+  eq(root.children[1].textContent, 'B2', '第二根按新内容重建');
+  eq(first.parentNode, null, '旧节点已从文档移除');
+
+  DP.patch(root, []);
+  eq(root.children.length, 0, '区域消失时多根全部移除');
+
+  // 原子性：后一个区域构建抛错 → 前面的区域一个节点都没动
+  const root2 = document.createElement('div');
+  DP.patch(root2, [{ key: 'ok', html: '<div>X</div>' }, { key: 'bad', html: '<div>Y</div>' }]);
+  const before = root2.children[0];
+  let err = null;
+  try {
+    DP.patch(root2, [{ key: 'ok', html: '<div>X2</div>' }, { key: 'bad', html: '<div>Y2</div>' }]);
+  } catch (e) { err = e; }
+  ok(!!err, '构建阶段抛错向上传播（由 render 顶层 catch 提示）');
+  ok(root2.children[0] === before, '抛错时前一个区域未被替换（整批提交，无半更新）');
+  eq(before.textContent, 'X', '抛错时 DOM 保持上一次渲染内容');
+  eq(root2.children[1].textContent, 'Y', '抛错时后一个区域也保持原样');
+
+  delete globalThis.document;
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

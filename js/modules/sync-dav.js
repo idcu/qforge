@@ -375,6 +375,12 @@
     return null;
   }
 
+  /** UTF-8 字节数（中文 3 字节）：WebDAV 显示的 KB 与实际上传字节数必须一致 */
+  function utf8Length(text) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length;
+    return encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, 'x').length;
+  }
+
   function conflictError(reason) {
     const e = new Error('上传已取消：' + reason + '。确认要覆盖云端备份时请选择「仍要上传」。');
     e.code = 'DAV_CONFLICT';
@@ -425,7 +431,10 @@
         ? 'WebDAV 认证失败（401/403）：检查账号与应用密码'
         : 'WebDAV 上传失败（HTTP ' + (status || '无响应') + '）');
     }
-    const size = body instanceof ArrayBuffer ? body.byteLength : body.length;
+    // 体积按 UTF-8 字节（不是字符串 length）：中文 3 字节/字；lastSize 又是无 ETag 服务上唯一的冲突判据
+    const size = body instanceof ArrayBuffer
+      ? body.byteLength
+      : (typeof Blob !== 'undefined' && body instanceof Blob ? body.size : utf8Length(String(body)));
     const saved = await saveConfig(Object.assign({}, cfg, {
       pass: checked.pass, lastAt: Date.now(), lastName: FILE_NAME, lastSize: size,
       lastEtag: headerOf(res, 'ETag') || (remote && remote.etag) || ''
@@ -479,11 +488,11 @@
     QB.UIPort.openModal(
       '<h3>WebDAV 云备份</h3>' +
       '<div class="qe-form">' +
-      '<label class="qe-label">WebDAV 目录 URL（如 https://dav.jianguoyun.com/dav/我的备份/）</label>' +
-      '<input type="text" data-dav="url" value="' + esc(cfg.baseUrl) + '" placeholder="目录地址，以 / 结尾" style="width:100%">' +
-      '<label class="qe-label">账号</label><input type="text" data-dav="user" value="' + esc(cfg.user) + '" style="width:100%">' +
-      '<label class="qe-label">密码 / 应用密码（AES-GCM 加密保存在本机，密钥不可导出）</label>' +
-      '<input type="password" data-dav="pass" style="width:100%">' +
+      '<label class="qe-label" for="dav-url">WebDAV 目录 URL（如 https://dav.jianguoyun.com/dav/我的备份/）</label>' +
+      '<input type="text" id="dav-url" data-dav="url" value="' + esc(cfg.baseUrl) + '" placeholder="目录地址，以 / 结尾" style="width:100%">' +
+      '<label class="qe-label" for="dav-user">账号</label><input type="text" id="dav-user" data-dav="user" value="' + esc(cfg.user) + '" style="width:100%">' +
+      '<label class="qe-label" for="dav-pass">密码 / 应用密码（AES-GCM 加密保存在本机，密钥不可导出）</label>' +
+      '<input type="password" id="dav-pass" data-dav="pass" style="width:100%">' +
       passError +
       insecureNote +
       '<p class="li-meta">加密边界（不夸大）：密码不再以明文写入 localStorage，能防「只拿到 localStorage 备份/截图」的泄露；但不能防同源 XSS、恶意浏览器扩展、同机读盘或整浏览器配置拷贝，也不能替代应用专用密码。建议使用应用专用密码，共享设备用完点「清除配置」。跨域 WebDAV 还需在 CSP connect-src 白名单放行该域。</p>' +

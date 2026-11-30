@@ -64,7 +64,8 @@
   /**
    * 校验并汇总
    * errors = 致命错误：调用方必须整包拒绝导入（0 落库），不得只当警告展示。
-   * 唯一致命项：材料题小问 < 2 —— 引擎 canSubmit 要求 ≥2，落库后该题永远不可提交（P2-03）。
+   * 致命项：材料题小问 < 2（引擎 canSubmit 要求 ≥2，落库后该题永远不可提交，P2-03）；
+   *         材料题小问 > MATERIAL_MAX_CHILDREN（编辑器/规格上限，L-18：此前只警告，导入后界面放不下、无法再编辑保存）。
    */
   function validateQuestions(questions) {
     const warnings = [];
@@ -93,7 +94,10 @@
           errors.push('第 ' + (i + 1) + ' 题（材料题）只有 ' + kids.length + ' 个小问，至少 2 个；' +
             '已拒绝本次导入（0 落库）。请改用普通题，或补充小问后重试');
         }
-        if (kids.length > MATERIAL_MAX_CHILDREN) warnings.push('第 ' + (i + 1) + ' 题（材料）子问题超过 ' + MATERIAL_MAX_CHILDREN + ' 个');
+        if (kids.length > MATERIAL_MAX_CHILDREN) {
+          errors.push('第 ' + (i + 1) + ' 题（材料题）有 ' + kids.length + ' 个小问，最多 ' + MATERIAL_MAX_CHILDREN +
+            ' 个；已拒绝本次导入（0 落库）。请拆分为多道材料题后重试');
+        }
         kids.forEach((cq, j) => {
           if (cq.type === 'material') { warnings.push('第 ' + (i + 1) + ' 题材料题嵌套了二层材料（第 ' + (j + 1) + ' 小问）'); return; }
           if (!cq.question) warnings.push('第 ' + (i + 1) + ' 题第 ' + (j + 1) + ' 小问缺少题干');

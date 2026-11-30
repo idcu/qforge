@@ -38,6 +38,27 @@ section('到期判定（自然日，与算法解耦）');
   ok(QB.SRS.isDueToday(null, T0), '新题今日到期');
 }
 
+section('P2-07（L-13）自然日边界只有 QB.Time 一套实现');
+{
+  const end = QB.Time.endOfDay(T0);
+  ok(QB.SRS.isDueToday({ due: end }, T0), '到期时间正好是当日 23:59:59.999 → 今日到期');
+  ok(!QB.SRS.isDueToday({ due: end + 1 }, T0), '次日 00:00:00.000 → 不算今日到期');
+  ok(QB.SRS.isDueToday({ due: end }, T0 + 5 * 3600 * 1000), '同一天其它时刻判定口径一致');
+  // 协作断言（不是源码字符串断言）：isDueToday 必须走公共自然日实现，
+  // 自己再写一套 setHours 的第二实现会让这里 calls=0 → 红。
+  const orig = QB.Time.endOfDay;
+  let calls = 0;
+  QB.Time.endOfDay = (ts) => { calls++; return orig(ts); };
+  try {
+    QB.SRS.isDueToday({ due: T0 + DAY }, T0);
+    QB.SRS.isDueToday({ due: T0 - DAY }, T0);
+  } finally {
+    QB.Time.endOfDay = orig;
+  }
+  eq(calls, 2, 'isDueToday 两次判定都调用 QB.Time.endOfDay（单一实现）');
+  ok(QB.SRS.isDueToday(null, T0), '无记录 → 今日到期（不受边界实现替换影响）');
+}
+
 section('题库隔离存储与今日抽题（FSRS 语义）');
 {
   const b1 = await QB.DB.banks.create({ name: 'SRS库1' });
@@ -214,6 +235,34 @@ section('删库级联清理：复习状态/preset/按库 revlog 不残留（评�
   // 库B 不受影响
   ok(!!(await QB.SRSStore.getState(cb.id, qb2)), '库B 复习状态保留');
   ok((await QB.FSRSOpt.readLog()).some((e) => e.b === cb.id), '库B revlog 保留');
+}
+
+section('P1-03 删库顺序：级联失败时题库仍可见、可重试（M-03）');
+{
+  const bank = await QB.DB.banks.create({ name: '级联失败库' });
+  await QB.DB.questions.insertMany(bank.id, [
+    { type: 'single', question: '级联失败题', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }], answer: 'A' }
+  ], { dedupe: false });
+
+  const origCascade = QB.LocalAdapterCore.cascade;
+  let calls = 0;
+  QB.LocalAdapterCore.cascade = function (id) {
+    calls++;
+    if (calls === 1) throw new Error('注入：级联删除失败');
+    return origCascade(id);
+  };
+  let threw = null;
+  try { await QB.DB.banks.remove(bank.id); } catch (e) { threw = e; }
+  QB.LocalAdapterCore.cascade = origCascade;
+
+  ok(threw !== null, '级联失败时 remove 抛错（不静默吞掉）');
+  ok((await QB.DB.banks.list()).some((b) => b.id === bank.id), '失败后题库仍在列表里（可见、可重试）');
+  eq(QB.QuestionShards.count(bank.id), 1, '失败后题目仍在（未产生不可见孤儿）');
+
+  // 重试成功：级联各步幂等，不会重复扣减
+  await QB.DB.banks.remove(bank.id);
+  ok(!(await QB.DB.banks.list()).some((b) => b.id === bank.id), '重试后题库从列表移除');
+  eq(QB.QuestionShards.count(bank.id), 0, '重试后题目清空（无残留）');
 }
 
 section('崩溃/强杀：评分与错题本在写入返回时已落盘（不依赖 200ms 防抖）');

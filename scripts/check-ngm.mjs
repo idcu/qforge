@@ -131,6 +131,12 @@ if (project && lock) {
   if (project.schemaVersion !== PROJECT_SCHEMA_VERSION) {
     fail(`ngm.json schemaVersion 应为 ${PROJECT_SCHEMA_VERSION}，实际 ${project.schemaVersion}`);
   }
+  /* L-30：应用版本在 package.json 与 ngm.json 双写，此前无人比对——发版只改一处时
+     清单仍是旧版，外部工具读到的是错的版本号。这里要求两者一致。 */
+  const pkg = readJson('package.json');
+  if (pkg && project.version !== pkg.version) {
+    fail(`ngm.json version (${project.version}) 与 package.json version (${pkg.version}) 不一致`);
+  }
   const declared = new Map();
   for (const d of project.dependencies || []) {
     if (d.name !== REPO_SLUG) {

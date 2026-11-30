@@ -1,11 +1,3 @@
-/**
- * DOCX 导入器（零依赖）
- * 通过原生 ZipReader 解压 word/document.xml，提取段落文本后复用 LineParser 切题。
- * 内嵌图片：解析 word/_rels/document.xml.rels 的 rId→media 映射，段落内
- * DrawingML（a:blip r:embed）/ VML（v:imagedata r:id）引用的图片字节写入
- * QB.Assets（内容寻址去重，与 .qbk 导入同构），段落行内插入 ![](asset:<id>) 占位。
- * 支持的排版规范见 docs/IMPORT-FORMAT.md。
- */
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});

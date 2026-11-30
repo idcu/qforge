@@ -330,6 +330,98 @@ SNAPSHOTS.forEach(([name, html]) => {
   ok(hits.length === 0, name + '：0 违规', hits.length ? '（命中 ' + hits.length + '：' + hits.slice(0, 6).map((h) => h.rule + ' ' + h.detail).join('；') + (hits.length > 6 ? ' …' : '') + '）' : '');
 });
 
+/* ---- L-04：题库卡片的主操作必须是原生按钮（Tab 可达、Enter/Space 由浏览器原生处理） ---- */
+
+section('题库卡片：主操作是原生按钮（键盘可进入），卡片容器不再伪装成可点击 div');
+{
+  const html = UI.renderBanks([{ id: 'b1', name: '题库A', description: '', category: '', createdAt: 0 }], 'b1');
+  const { els } = scanHtml(html);
+  const picks = els.filter((el) => el.attrs['data-action'] === 'bank-select');
+  ok(picks.length === 1, '题库卡片恰有一个 bank-select 主操作（实测 ' + picks.length + '）');
+  const pick = picks[0] || { attrs: {}, inner: '', tag: '' };
+  ok(pick.tag === 'button', '主操作是原生 <button>（实测 <' + pick.tag + '>），Enter/Space 走浏览器原生行为');
+  ok(pick.attrs.type === 'button', '显式 type="button"（不触发表单默认提交）');
+  ok(pick.attrs.tabindex == null, '主操作未被移出 Tab 序列（无 tabindex=-1）');
+  const pickName = decodeText(String(pick.inner).replace(/<[^>]*>/g, '')).trim();
+  ok(pickName === '题库A', '主操作的可访问名称 = 题库名（实测「' + pickName + '」）');
+
+  const cards = els.filter((el) => /(^|\s)bank-card(\s|$)/.test(String(el.attrs.class || '')));
+  ok(cards.length === 1, '渲染出一个题库卡片容器（实测 ' + cards.length + '）');
+  const card = cards[0] || { attrs: {} };
+  ok(card.attrs['data-action'] == null, '卡片容器本身不承载 data-action（鼠标点整卡仍经主操作的覆盖热区命中，键盘不会落到不可达的 div 上）');
+  ok(card.attrs.role == null && card.attrs.tabindex == null,
+    '卡片容器不需要 role/tabindex 补丁（不再出现「role=button 包着三个按钮」的嵌套交互冲突）');
+  ok(/\.bank-card\s*\{[^}]*position:\s*relative/.test(CSS), '卡片为定位容器（覆盖热区以卡片为包含块）');
+  ok(/\.bank-card \.bank-pick::after\s*\{[^}]*inset:\s*0/.test(CSS), '主操作 ::after 覆盖整卡（鼠标热区与改动前一致）');
+  ok(/\.bank-card \.bank-pick:focus-visible::after\s*\{[^}]*outline:/.test(CSS), '键盘焦点环画在整卡覆盖层上（焦点可见）');
+  ok(/\.bank-card \.bank-actions\s*\{[^}]*position:\s*relative[^}]*z-index:\s*1/.test(CSS),
+    '卡片内次级按钮位于覆盖层之上（进入/重命名/删除仍可独立点击与聚焦）');
+}
+
+/* ---- L-10：设置弹窗的 label 必须绑定控件（点击文字聚焦输入、可访问名称来自可见文本） ---- */
+
+/** 非包裹式 <label> 必须 for 指向本文档内存在的表单控件 id（包裹式由 HTML 语义自带绑定） */
+function auditLabels(name, html) {
+  const { els } = scanHtml(html);
+  const ids = new Set();
+  els.forEach((el) => { if (el.attrs.id) ids.add(el.attrs.id); });
+  const hits = [];
+  els.forEach((el) => {
+    if (el.tag !== 'label') return;
+    if (/<(input|select|textarea)\b/i.test(el.inner)) return; // 包裹控件：无需 for
+    const f = el.attrs['for'];
+    if (typeof f !== 'string' || !f) {
+      hits.push({ rule: 'label-for', detail: name + ': <label> 未绑定控件（缺 for 且未包裹控件）' });
+    } else if (!ids.has(f)) {
+      hits.push({ rule: 'label-for', detail: name + ': <label for="' + f + '"> 指向不存在的 id' });
+    }
+  });
+  return hits;
+}
+
+section('设置弹窗：非包裹式 label 必须 for 绑定本文档内控件');
+{
+  const captured = [];
+  const stubUI = {
+    openModal: (html) => { captured.push(html); },
+    toast() {}, closeModal() {}, confirmDialog() {}, renderImportChecksum() {}
+  };
+  const realOpen = UI.openModal;
+  UI.openModal = stubUI.openModal; // WebDAV 弹窗经 QB.UIPort 桥接到 QB.UIRenderer.openModal
+  try {
+    QB.QuizDialogs.attach({
+      State: { bank: { id: 'b1', name: '题库A' } },
+      UI: stubUI,
+      esc: (s) => String(s),
+      render() {}, invalidateReviewLog() {}, beginQuiz() {}, ensureBankQuestions() {}
+    });
+    QB.QuizDialogs.openSchedDialog();       // 复习设置弹窗
+    await QB.SyncDAV.openFlow();            // WebDAV 设置弹窗
+  } finally {
+    UI.openModal = realOpen;
+  }
+  ok(captured.length === 2, '捕获到两个设置弹窗的 HTML（复习设置 + WebDAV，实测 ' + captured.length + '）');
+  const names = ['复习设置弹窗', 'WebDAV 设置弹窗'];
+  captured.forEach((html, i) => {
+    const hits = auditLabels(names[i] || ('弹窗#' + i), html);
+    ok(hits.length === 0, (names[i] || ('弹窗#' + i)) + '：label 全部绑定控件',
+      hits.length ? '（' + hits.slice(0, 5).map((h) => h.rule + ' ' + h.detail).join('；') + '）' : '');
+  });
+  const sched = captured[0] || '';
+  const dav = captured[1] || '';
+  ['sched-new', 'sched-rev', 'sched-rr', 'sched-max', 'sched-steps', 'sched-leech', 'sched-leech-action', 'sched-fuzzmax']
+    .forEach((id) => {
+      ok(new RegExp('<label class="qe-label" for="' + id + '">').test(sched) &&
+        new RegExp('id="' + id + '"').test(sched), '复习设置：' + id + ' 有 for/id 成对绑定');
+    });
+  ['dav-url', 'dav-user', 'dav-pass'].forEach((id) => {
+    ok(new RegExp('<label class="qe-label" for="' + id + '">').test(dav) &&
+      new RegExp('id="' + id + '"').test(dav), 'WebDAV 设置：' + id + ' 有 for/id 成对绑定');
+  });
+  ok(!/<label class="qe-label">间隔模糊/.test(sched) && !/<label class="qe-label">轻松日权重/.test(sched),
+    '分组标题不再冒充 label（无对应单控件的分组标题改用 div，避免空绑定）');
+}
+
 section('键盘：源码层禁止 tabindex 正数 / 自定义控件 Enter-Space 处理存在');
 {
   const files = ['index.html', 'js/app.js', 'js/modules/ui-renderer.js',
@@ -437,6 +529,24 @@ section('视觉回归：语义文字令牌 / 条形图填充 / 窄屏不裁剪')
     + '\n' + fs.readFileSync(path.join(QB_DIR, 'js/modules/quiz-dialogs.js'), 'utf8');
   ok(!/repeat\(7,1fr\)/.test(appSrc2) && /class="qe-grid sched-grid"/.test(appSrc2) && /class="sched-days"/.test(appSrc2),
     '复习设置弹窗改用作用域类（移除内联 repeat(7,1fr) 网格）');
+}
+
+/* ============================ 5. 样式去重 ============================ */
+
+section('样式去重：.tag-chip 只有一份生效定义（L-08）');
+{
+  const rules = CSS.match(/\.tag-chip\s*\{[^}]*\}/g) || [];
+  ok(rules.length === 1, '.tag-chip 基础规则在 style.css 中只有一份（实测 ' + rules.length + ' 份）');
+  const body = rules[0] || '';
+  ok(/background:\s*var\(--brand-soft\)/.test(body) && /color:\s*var\(--brand-text\)/.test(body),
+    '唯一规则的背景/文字使用品牌令牌（品牌色不再被后置规则静默覆盖）');
+  const soft = CSS.match(/\.tag-chip\.tag-soft\s*\{([^}]*)\}/);
+  ok(!!soft, '次要变体 .tag-chip.tag-soft 显式存在（次要外观不靠重复定义基础类实现）');
+  ok(!!soft && /background:\s*var\(--surface-muted\)/.test(soft[1]) && /color:\s*var\(--text-muted\)/.test(soft[1]),
+    '次要变体使用中性令牌（--surface-muted / --text-muted）');
+  const listSrc = fs.readFileSync(path.join(QB_DIR, 'js/modules/ui-renderer-views-lists.js'), 'utf8');
+  ok(listSrc.indexOf('class="tag-chip tag-soft"') >= 0, '列表页标签显式使用 .tag-chip.tag-soft（不再依赖覆盖顺序）');
+  ok(listSrc.indexOf('class="tag-chip"') < 0, '列表页不再输出裸 .tag-chip');
 }
 
 /* ============================ 5. 动效 ============================ */

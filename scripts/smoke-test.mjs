@@ -617,6 +617,37 @@ section('材料题模型 / 判分 / 引擎 / 哈希');
   EE.submitAnswer();
   eq(EE.selfAssessAt(0, true).isCorrect, true, 'selfAssessAt：普通简答自评正确');
 
+  // P1-08：材料题自评分值走 pointOf（不写死 10）。用「旧会话快照（子结果没有 score）」还原，
+  // 自定义 essay=25 / single=4 后自评，得分必须与客观题同源（4 + 25 = 29），而不是 4 + 10。
+  {
+    const PQ = {
+      type: 'material', question: '材料：成本核算',
+      children: [
+        { type: 'single', question: '单选小问', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }], answer: 'A' },
+        { type: 'essay', question: '简答小问', reference_answer: '要点' }
+      ]
+    };
+    const src = new QB.QuizEngine();
+    src.loadQuestions([PQ], 'mixed', { shuffleOptions: false, pointsMap: { single: 4, essay: 25 } });
+    src.selectAnswer('A', 0);
+    src.setEssayAnswer('作答', 1);
+    src.submitAnswer();
+    const legacy = src.getState();
+    legacy.results[0].children.forEach((c) => { delete c.score; }); // 旧版会话快照：子结果无 score
+    const E2 = new QB.QuizEngine();
+    E2.restore(legacy);
+    const r2 = E2.selfAssessAt(0, true, 1);
+    eq(r2.children[1].earned, 25, 'P1-08：自评得分走 pointOf(essay)=25（旧实现写死 10）');
+    eq(E2.getScore().score, 4 + 25, 'P1-08：自评后总分与客观题同一分值口径（29）');
+    const E3 = new QB.QuizEngine();
+    const legacy40 = JSON.parse(JSON.stringify(legacy));
+    legacy40.pointsMap = { single: 4, essay: 40 };
+    legacy40.results[0].children.forEach((c) => { delete c.score; }); // 还原「旧快照无 score」
+    E3.restore(legacy40);
+    E3.selfAssessAt(0, true, 1);
+    eq(E3.getScore().score, 4 + 40, 'P1-08：改 pointsMap 后自评分数随之变（44）');
+  }
+
   // 选项乱序递归到子问题（contentHash 不变，答案重映射）
   const Sh = QB.shuffleOptions(MQ, 123);
   eq(QB.makeContentHash(Sh), h0, '乱序后材料题 contentHash 不变');
@@ -1382,6 +1413,47 @@ eq(QB.Statistics.activityLevel(120), 4, '热力：120 题等级 4');
   eq(QB.Statistics.dailyActivity([], 4, T).cells.length, 28, '热力：4 周 28 格');
 }
 
+// P1-09：热力日索引走「日历日」而非「毫秒整除」。DST 时区样本：
+// America/New_York 2026-03-08 春季前进 1 小时，此后每天只有 23 小时的那一格。
+{
+  const H = 3600 * 1000;
+  const origTZ = process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const recsDst = [];
+  try {
+    process.env.TZ = 'America/New_York';
+    new Date(0).toString(); // 让 V8 时区缓存切换到新时区
+    const noon = (d) => new Date(2026, 2, d, 12, 0, 0).getTime();
+    const nowDst = noon(10); // 周二；3/8 起为夏令时
+    for (let d = 6; d <= 10; d++) recsDst.push({ createdAt: noon(d), correct: d, wrong: 0 });
+    const heat = QB.Statistics.dailyActivity(recsDst, 4, nowDst);
+    eq(heat.cells.length, 28, 'DST：4 周 28 格');
+    eq(heat.cells.reduce((s, c) => s + c.count, 0), 6 + 7 + 8 + 9 + 10,
+      'DST：跨切换日的答题量全部落格（毫秒整除得小数下标会丢格）');
+    ok(heat.cells.every((c) => new Date(c.ts).getHours() === 0),
+      'DST：每格 ts 都是本地 0 点（不是 start + i×24h 漂到 23/1 点）');
+    let stepped = 0;
+    const gaps = {};
+    for (let i = 1; i < heat.cells.length; i++) {
+      const gap = heat.cells[i].ts - heat.cells[i - 1].ts;
+      gaps[gap / H] = (gaps[gap / H] || 0) + 1;
+      if (gap === 23 * H || gap === 24 * H || gap === 25 * H) stepped++;
+    }
+    eq(stepped, heat.cells.length - 1, 'DST：相邻格按日历日连续（允许 23/24/25 小时，实测 ' +
+      JSON.stringify(gaps) + '）');
+    const todayIdx = heat.cells.findIndex((c) => QB.Time.isSameDay(c.ts, nowDst));
+    eq(todayIdx, 21 + 1, 'DST：今天位于最后一周第 2 格（周二，周一列首）');
+    eq(heat.cells[todayIdx].future, false, 'DST：今天不是未来格');
+    eq(heat.cells.filter((c) => c.future).length, heat.cells.length - 1 - todayIdx,
+      'DST：未来格数量与今天位置一致（半格偏移会让今天被标成未来）');
+  } finally {
+    process.env.TZ = origTZ;
+    new Date(0).toString();
+  }
+  // 恢复时区后行为不变：同一批记录按本地日历日仍然逐日一格
+  const localHeat = QB.Statistics.dailyActivity(recsDst, 4, recsDst[recsDst.length - 1].createdAt);
+  eq(localHeat.cells.reduce((s, c) => s + c.count, 0), 6 + 7 + 8 + 9 + 10, 'DST：恢复时区后聚合不变');
+}
+
 const found = QB.SearchFilter.filter(listA.items, { keyword: '数据' });
 ok(found.length > 0, '搜索：关键词「数据」命中 ' + found.length + ' 题');
 const onlyJudge = QB.SearchFilter.filter(listA.items, { type: 'judge' });
@@ -1414,6 +1486,50 @@ eq(QB.SearchFilter.filter(deepQs, { keyword: '进程调度' }).length, 1, '搜�
 eq(QB.SearchFilter.filter(deepQs, { keyword: '缓存一致性' }).length, 1, '搜索：命中材料正文');
 eq(QB.SearchFilter.filter(deepQs, { keyword: 'MESI' }).length, 1, '搜索：命中材料子问题选项');
 ok(QB.SearchFilter.haystack(deepQs[3]).indexOf(QB.normalizeAnswer('MESI')) >= 0, 'haystack 递归包含子问题文本');
+
+// P1-10：搜索归一口径统一——符号术语（HTTP/2、C++、g++）可命中；搜索页与仓储层关键词筛选同口径；
+// 检索文本按题目对象缓存（同一批对象二次过滤不再重算）
+{
+  const symQs = [
+    { id: 'sym1', type: 'single', question: 'HTTP/2 相比 HTTP/1.1 的优势', options: [{ letter: 'A', text: '多路复用' }, { letter: 'B', text: 'C++ 实现' }], answer: 'A', tags: ['网络'] },
+    { id: 'sym2', type: 'fill', question: 'C++ 的编译器', blanks: [{ answer: 'g++' }], answer: 'g++' }
+  ];
+  const idsOf = (list) => list.map((q) => q.id).sort().join(',');
+  eq(idsOf(QB.SearchFilter.search(symQs, 'HTTP/2')), 'sym1', '搜索：HTTP/2 可命中（保留斜杠）');
+  eq(idsOf(QB.SearchFilter.search(symQs, 'http/2')), 'sym1', '搜索：HTTP/2 大小写不敏感');
+  eq(idsOf(QB.SearchFilter.search(symQs, 'C++')), 'sym1,sym2', '搜索：C++ 命中题干与选项');
+  eq(idsOf(QB.SearchFilter.search(symQs, 'g++')), 'sym2', '搜索：g++ 命中填空答案');
+  eq(idsOf(QB.SearchFilter.search(symQs, '多路复用')), 'sym1', '搜索：选项文本可命中');
+  eq(idsOf(QB.SearchFilter.search(symQs, '网络')), 'sym1', '搜索：标签可命中');
+  eq(QB.searchKey('HTTP/2'), QB.normalizeAnswer('HTTP/2', { stripPunctuation: false }), '搜索：关键词归一与检索文本同一口径');
+
+  QB.SearchFilter.clearCache();
+  const stats0 = QB.SearchFilter.cacheStats();
+  QB.SearchFilter.filter(symQs, { keyword: 'C++' });
+  const stats1 = QB.SearchFilter.cacheStats();
+  QB.SearchFilter.filter(symQs, { keyword: '多路复用' });
+  const stats2 = QB.SearchFilter.cacheStats();
+  eq(stats0.built, 0, '搜索缓存：clearCache 后读数归零');
+  eq(stats1.built, 2, '搜索缓存：首次过滤每题算一次检索文本');
+  eq(stats2.built, 2, '搜索缓存：二次过滤不再重算（built 不增长）');
+  eq(stats2.hits - stats1.hits, 2, '搜索缓存：二次过滤命中 2 次');
+
+  // 仓储层关键词筛选（此前只比题干：g++ / 多路复用 / 标签都搜不到）
+  const kwBank = await QB.DB.banks.create({ name: 'P1-10 搜索口径库' });
+  try {
+    for (const q of symQs) await QB.DB.questions.create(kwBank.id, q);
+    const allKw = (await QB.DB.questions.list(kwBank.id, {})).items;
+    eq(allKw.length, 2, '搜索口径：临时库建 2 题');
+    for (const kw of ['HTTP/2', 'C++', 'g++', '多路复用', '网络']) {
+      const viaRepo = idsOf((await QB.DB.questions.list(kwBank.id, { keyword: kw })).items);
+      const viaPage = idsOf(QB.SearchFilter.filter(allKw, { keyword: kw }));
+      eq(viaRepo, viaPage, '搜索口径：仓储层与搜索页同口径（' + kw + '）');
+      ok(viaRepo.length > 0, '搜索口径：' + kw + ' 在仓储层能命中（非空）');
+    }
+  } finally {
+    await QB.DB.banks.remove(kwBank.id, { cascade: true });
+  }
+}
 // 公共分页窗口：UIRenderer 不进 harness，直接验证 20 条/页数学语义（与 LIST_PAGE_SIZE 对齐）
 const PAGE_SIZE = 20;
 eq(Math.ceil(tagQs.length / PAGE_SIZE), 1, '列表分页：3 条 1 页');

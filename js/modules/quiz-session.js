@@ -69,8 +69,14 @@
     updateStatus();
     State.timer = QB.createExamTimer({
       durationMs: rem,
-      onTick: (rem) => { State.timerText = QB.Helpers.formatDuration(rem); updateStatus(); },
-      onExpire: () => { UI.toast('考试时间到，已自动交卷', 'err'); finishQuiz(); }
+      onTick: (ms) => { State.timerText = QB.Helpers.formatDuration(ms); updateStatus(); },
+      // 后台标签页被节流时，到期由「页面重新可见」的 catchUp 补发，
+      // 文案必须说清是在后台期间到期，否则用户会以为是刚点的交卷（L-14）
+      onExpire: (info) => {
+        const caught = info && info.reason === 'catch-up';
+        UI.toast(caught ? '考试时间到（页面在后台期间已到期），已自动交卷' : '考试时间到，已自动交卷', 'err');
+        finishQuiz();
+      }
     });
     State.timer.start();
   }
@@ -375,15 +381,23 @@
       if (i === 0) engine.selectAnswer(true);
       else if (i === 1) engine.selectAnswer(false);
       else return;
-    } else if (q.type === 'single' || q.type === 'multi') {
+    } else if (q.type === 'single' || q.type === 'multi' || q.type === 'indefinite') {
       const opt = (q.options || [])[i];
       if (!opt) return;
-      if (q.type === 'multi') engine.toggleAnswer(opt.letter); else engine.selectAnswer(opt.letter);
+      // multi 与 indefinite 都是多选语义：数字键切换该项（可连续按多个数字），
+      // 只列 multi 会让不定项题的数字键静默无效（L-09）
+      if (q.type === 'multi' || q.type === 'indefinite') engine.toggleAnswer(opt.letter);
+      else engine.selectAnswer(opt.letter);
     } else {
       return;
     }
     QB.ProgressSaver.saveDebounced(State.bankId, engine);
     render();
+  }
+
+  /** 页面从后台恢复时补算计时（后台 setInterval 被节流，到期不能只等下一次 tick） */
+  function catchUpTimer() {
+    return State.timer && typeof State.timer.catchUp === 'function' ? State.timer.catchUp() : false;
   }
 
   async function maybeResume() {
@@ -444,6 +458,7 @@
     quizReviewState: quizReviewState,
     quizReviewHistory: quizReviewHistory,
     handleQuizKey: handleQuizKey,
+    catchUpTimer: catchUpTimer,
     maybeResume: maybeResume
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -12,8 +12,11 @@ import { createAssert } from './lib/assert.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const { QB } = await createHarness(ROOT);
+const { QB, window } = await createHarness(ROOT);
 QB.DB.init();
+// bank-manager 不在共享 harness 的加载列表（只有 app-boot 手动加载），本套件为验证其弹窗契约按需加载
+new Function('window', 'globalThis',
+  fs.readFileSync(path.join(ROOT, 'js/modules/bank-manager.js'), 'utf8'))(window, window);
 
 let pass = 0;
 const failures = [];
@@ -100,6 +103,166 @@ section('backup.confirmRestore 经 openModal/closeModal/toast（无 DOM）');
   els['[data-bk="cancel"]'].onclick();
   eq(await p, null, '取消恢复返回 null（不写库）');
   eq(stat.closed, 1, '取消时关闭弹窗');
+}
+
+section('M-07：Esc（onClose）关闭后自建 Promise 必须 settle');
+{
+  const els = {};
+  const stat = { open: 0, close: 0, onClose: null };
+  const stub = () => ({
+    value: '', checked: false, disabled: false, textContent: '', onclick: null,
+    focus() {}, addEventListener() {}
+  });
+  const fakeModal = {
+    querySelector(sel) {
+      if (!els[sel]) els[sel] = stub();
+      return els[sel];
+    }
+  };
+  QB.UIPort.register({
+    openModal(html, onMount, onClose) {
+      stat.open++;
+      stat.onClose = typeof onClose === 'function' ? onClose : null;
+      if (onMount) onMount(fakeModal);
+    },
+    closeModal() { stat.close++; },
+    toast() {},
+    confirmDialog: async () => false,
+    renderImportChecksum: () => ''
+  });
+  const waitOpen = async (n, ms) => {
+    const t0 = Date.now();
+    while (stat.open < n && Date.now() - t0 < (ms || 2000)) await new Promise((r) => setTimeout(r, 3));
+  };
+
+  const pRestore = QB.Backup.confirmRestore({ backup: { data: { 'qb:banks': '[]' }, exportedAt: '2026-11-30' }, assets: [] });
+  ok(!!stat.onClose, '恢复备份弹窗登记了 onClose（Esc 有收口）');
+  stat.onClose();
+  eq(await pRestore, null, 'Esc 关闭恢复备份弹窗 → Promise settle 为 null');
+
+  const bank = await QB.DB.banks.create({ name: 'M07 契约库' });
+  const pPaste = QB.DataIO.importTextFlow(bank);
+  ok(!!stat.onClose, '粘贴导入弹窗登记了 onClose');
+  stat.onClose();
+  eq(await pPaste, null, 'Esc 关闭粘贴导入弹窗 → Promise settle 为 null');
+
+  const savedLoc = globalThis.location;
+  globalThis.location = { protocol: 'https:', href: 'https://x.test/qforge/' };
+  try {
+    const pUrl = QB.DataIO.importUrlFlow(bank);
+    ok(!!stat.onClose, 'URL 导入弹窗登记了 onClose');
+    stat.onClose();
+    eq(await pUrl, null, 'Esc 关闭 URL 导入弹窗 → Promise settle 为 null');
+  } finally {
+    if (savedLoc === undefined) delete globalThis.location; else globalThis.location = savedLoc;
+  }
+
+  const pCreate = QB.BankManager.create();
+  ok(!!stat.onClose, '新建题库弹窗登记了 onClose');
+  stat.onClose();
+  eq(await pCreate, null, 'Esc 关闭新建题库弹窗 → Promise settle 为 null');
+
+  const pRename = QB.BankManager.rename(bank);
+  ok(!!stat.onClose, '重命名题库弹窗登记了 onClose');
+  stat.onClose();
+  eq(await pRename, null, 'Esc 关闭重命名题库弹窗 → Promise settle 为 null');
+
+  const exBank = await QB.DB.banks.create({ name: 'M07 导出库' });
+  await QB.DB.questions.insertMany(exBank.id, [{
+    type: 'single', question: 'M07 契约题干', answer: 'A',
+    options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }]
+  }], { dedupe: false });
+
+  const beforeExport = stat.open;
+  const pExport = QB.Exporters.openFlow({ kind: 'bank', bank: exBank });
+  await waitOpen(beforeExport + 1);
+  ok(!!stat.onClose, '导出格式弹窗登记了 onClose');
+  stat.onClose();
+  eq(await pExport, null, 'Esc 关闭导出格式弹窗 → Promise settle 为 null（不下载）');
+
+  const beforeDist = stat.open;
+  const pDist = QB.Exporters.distributeFlow({ kind: 'bank', bank: exBank });
+  await waitOpen(beforeDist + 1);
+  ok(!!stat.onClose, '分发题包弹窗登记了 onClose');
+  stat.onClose();
+  eq(await pDist, null, 'Esc 关闭分发题包弹窗 → Promise settle 为 null');
+}
+
+section('M-07：Esc 之后调用方（await 处）必须继续执行');
+{
+  const els = {};
+  const stat = { open: 0, onClose: null, close: 0 };
+  const stub = () => ({
+    value: '', checked: false, disabled: false, textContent: '', onclick: null,
+    focus() {}, addEventListener() {}
+  });
+  const fakeModal = { querySelector(sel) { if (!els[sel]) els[sel] = stub(); return els[sel]; } };
+  QB.UIPort.register({
+    openModal(html, onMount, onClose) {
+      stat.open++;
+      stat.onClose = typeof onClose === 'function' ? onClose : null;
+      if (onMount) onMount(fakeModal);
+    },
+    closeModal() { stat.close++; },
+    toast() {},
+    confirmDialog: async () => false,
+    renderImportChecksum: () => ''
+  });
+  const waitOnClose = async (ms) => {
+    const t0 = Date.now();
+    while (!stat.onClose && Date.now() - t0 < (ms || 2000)) await new Promise((r) => setTimeout(r, 3));
+    return stat.onClose;
+  };
+
+  // prompt 类：新建题库（调用点 `const bank = await create(); if (!bank) return;`）
+  const createFlow = (async () => {
+    const created = await QB.BankManager.create();
+    return created ? 'created' : 'aborted'; // 只有 Esc 收口后才会走到这里
+  })();
+  (await waitOnClose())();
+  eq(await createFlow, 'aborted', 'Esc 后新建题库的调用方继续执行并走取消分支');
+
+  const bank = await QB.DB.banks.create({ name: 'M07 续行库' });
+  await QB.DB.questions.insertMany(bank.id, [{
+    type: 'single', question: 'M07 续行题干', answer: 'A',
+    options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }]
+  }], { dedupe: false });
+
+  // prompt 类：导出格式（Esc 后不得继续构建/下载）
+  stat.onClose = null;
+  const exportFlow = (async () => {
+    const r = await QB.Exporters.openFlow({ kind: 'bank', bank: bank });
+    return r ? 'exported' : 'aborted';
+  })();
+  (await waitOnClose())();
+  eq(await exportFlow, 'aborted', 'Esc 后导出流程继续执行并中止（不产出文件）');
+
+  // confirm 类：恢复备份（Esc 等价「取消」，不得写库）
+  stat.onClose = null;
+  const restoreFlow = (async () => {
+    const r = await QB.Backup.confirmRestore({ backup: { data: { 'qb:banks': '[]' }, exportedAt: '2026-11-30' }, assets: [] });
+    return r ? 'restored' : 'canceled';
+  })();
+  (await waitOnClose())();
+  eq(await restoreFlow, 'canceled', 'Esc 后恢复流程继续执行并走取消分支（不写库）');
+
+  // alert 类（无 Promise，弹出前已 settle）：不得改变返回值，关闭路径只有一个且真的会关
+  delete els['[data-action="modal-ok"]'];   // 清掉上一个弹窗留下的桩，确保断言的是本次弹窗绑定的处理
+  const alertResult = await QB.DataIO.commitImport(bank,
+    { questions: [], warnings: ['解析为空：未识别到题目'], errors: [], format: 'text', stats: {} }, null);
+  eq(alertResult, null, 'alert 类弹窗（导入失败）弹出前已 settle，返回 null');
+  ok(stat.open > 0, '导入失败确实弹出了可停留的 alert 弹窗');
+  const okBtn = els['[data-action="modal-ok"]'];
+  ok(!!okBtn && typeof okBtn.onclick === 'function', 'alert 弹窗的「关闭」按钮绑定了点击处理');
+  const closeBefore = stat.close;
+  okBtn.onclick();
+  eq(stat.close, closeBefore + 1, '点「关闭」确实关闭弹窗（不是只把按钮放上去）');
+  // 关闭后再次触发：弹窗状态没有残留，第二次同样弹出并同样返回 null（旧断言只写了 ok(true)）
+  const openBefore = stat.open;
+  const again = await QB.DataIO.commitImport(bank,
+    { questions: [], warnings: ['解析为空：未识别到题目'], errors: [], format: 'text', stats: {} }, null);
+  eq(again, null, '再次导入失败仍返回 null');
+  eq(stat.open, openBefore + 1, 'alert 弹窗可再次弹出（关闭后无卡死状态）');
 }
 
 section('静态：5 个 L2 模块不再直接引用 UIRenderer');

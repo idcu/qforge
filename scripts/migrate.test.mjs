@@ -588,7 +588,10 @@ section('F2 多标签：败者等待切换，等待期写入不被清理丢弃�
   const gate = new Promise((r) => { release = r; });
   A.QB.Store.migrateToIdb = async function (src) { await gate; return origMigrate.call(this, src); };
 
-  const aRun = A.QB.Migration.run(); // tryLock 同步执行，锁已落盘
+  const aRun = A.QB.Migration.run(); // H-01：抢锁改为异步真读盘，锁落盘需有界等待
+  for (let i = 0; i < 200 && !raw.get('qb:' + A.QB.KEYS.metaMigrationLock); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   const bRes = await B.QB.Migration.run();
   eq(bRes.locked, true, '败者拿到 locked（不重复迁移）');
   const waitP = B.QB.Storage.waitForMigrationSwitch({ timeoutMs: 5000 });
@@ -690,7 +693,14 @@ section('F2c 胜者仍存活（只是慢）：锁心跳续租，等待者不误�
   const gate = new Promise((r) => { release = r; });
   A.QB.Store.migrateToIdb = async function (src) { await gate; return origA.call(this, src); };
   const aRun = A.QB.Migration.run();
-  const lock0 = JSON.parse(raw.get('qb:' + A.QB.KEYS.metaMigrationLock));
+  // H-01：抢锁改为「真读盘 + 写后回读校验」的异步流程，run() 返回时锁不保证已落盘；
+  // 断言不变（胜者持锁），只等锁出现（有界轮询，不改变判据）。
+  let lock0 = null;
+  for (let i = 0; i < 200 && !lock0; i++) {
+    const raw0 = raw.get('qb:' + A.QB.KEYS.metaMigrationLock);
+    if (raw0) lock0 = JSON.parse(raw0);
+    else await new Promise((r) => setTimeout(r, 10));
+  }
   ok(!!lock0 && lock0.owner, '胜者持锁（owner=' + (lock0 && lock0.owner) + '）');
 
   await new Promise((r) => setTimeout(r, 2500)); // 超过心跳间隔，观察锁是否续租
@@ -1206,6 +1216,41 @@ section('P1-15 回滚不静默删键：不可解析快照项保留当前值并�
   const r = Hl.QB.Migration.restoreAll({ keys: ['rl:keep'], raws: [['rl:keep', '{"v":"ok"}']] });
   ok(r && r.failed.length === 0, '正常快照回滚返回空失败清单');
   eq(Hl.QB.Storage.get('rl:keep').v, 'ok', '正常回滚写入快照值');
+}
+
+section('L-21 快照取不到值的键：回滚保留当前值（不 remove）');
+{
+  const Hs = await createHarness(ROOT);
+  Hs.QB.DB.init();
+  // 造「键在、原文读不出」的状态：原文损坏 → Storage.get 返回 undefined；
+  // 同时让 lsSource().raw 也读不到，等价于快照时取不到该键的值。
+  Hs.window.localStorage.setItem('qb:rl:lost', '{broken');
+  Hs.QB.Storage.set('rl:other', { v: 'old' });
+  Hs.QB.Storage.forceSync();
+  const realSrc = Hs.QB.Store.lsSource();
+  const savedLsSource = Hs.QB.Store.lsSource;
+  Hs.QB.Store.lsSource = () => ({
+    keys: realSrc.keys,
+    get: realSrc.get,
+    raw: (k) => (k === 'rl:lost' ? null : realSrc.raw(k))
+  });
+  let snap = null;
+  let snapErr = null;
+  try { snap = Hs.QB.MigrationCore.snapshotAll(); } catch (e) { snapErr = e; }
+  Hs.QB.Store.lsSource = savedLsSource;
+  ok(!snapErr && !!snap, 'snapshotAll 不因单键读不到而抛错');
+  ok(snap.keys.indexOf('rl:lost') >= 0, '读不到的键仍在快照键集内');
+  ok(snap.unreadable.indexOf('rl:lost') >= 0, '读不到的键被登记到 unreadable');
+  ok(snap.unreadable.indexOf('rl:other') < 0, '可读键不进 unreadable');
+
+  Hs.QB.Storage.set('rl:other', { v: 'changed' });
+  Hs.QB.Storage.forceSync();
+  let rerr = null;
+  try { Hs.QB.MigrationCore.restoreAll(snap); } catch (e) { rerr = e; }
+  ok(!!rerr && rerr.code === 'ROLLBACK_PARTIAL', '读不到的键计入部分失败');
+  ok(!!rerr && rerr.failed.indexOf('rl:lost') >= 0, '失败清单包含读不到的键');
+  eq(Hs.window.localStorage.getItem('qb:rl:lost'), '{broken', '读不到的键未被删除（原文仍在）');
+  eq(Hs.QB.Storage.get('rl:other').v, 'old', '可读键仍正常回滚到快照值');
 }
 
 console.log('\n================ 汇总 ================');

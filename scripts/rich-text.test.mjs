@@ -132,6 +132,17 @@ section('图片资产占位');
   ok(mIds[0] === 'as00000003-3' && mIds[1] === 'as00000004-4', '材料题资产顺序：材料正文→小问');
 }
 
+section('图片标签唯一生成处 imageTag（L-19）');
+{
+  const id = 'as1a2b3c4d-12345';
+  eq(QB.RichText.imageTag(id, '图'), '<img class="rt-img" data-asset="' + id + '" alt="图" />',
+    'imageTag 输出固定结构');
+  eq(QB.RichText.imageTag(id, null), '<img class="rt-img" data-asset="' + id + '" alt="" />',
+    'alt 为 null → 空属性（不写 "null"）');
+  eq(render('![](asset:' + id + ')'), QB.RichText.imageTag(id, ''),
+    'render 的图片占位与 imageTag 完全一致（同一生成处）');
+}
+
 section('编辑器光标插入（insertAtCursor）');
 {
   const el = {

@@ -82,6 +82,38 @@
     return false;
   }
 
+  /** 按块读取响应体：累计字节超上限立刻取消读取（L-06：不把整个超大文件读完才判断） */
+  async function readCapped(body) {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const step = await reader.read();
+        if (!step || step.done) break;
+        const chunk = step.value instanceof Uint8Array ? step.value : new Uint8Array(step.value || 0);
+        total += chunk.byteLength;
+        if (total > URL_LIMIT_BYTES) {
+          try { await reader.cancel(); } catch (e) { /* 取消失败不影响拒绝 */ }
+          throw new Error('文件超过 8MB 上限（已读取 ' + (total / 1024 / 1024).toFixed(1) + ' MB 后中止）');
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      try { if (reader.releaseLock) reader.releaseLock(); } catch (e) { /* 已取消/已解锁 */ }
+    }
+    return { chunks: chunks, bytes: total };
+  }
+
+  /** 合并分块（单块时直接复用，避免多一次拷贝） */
+  function concatChunks(chunks, bytes) {
+    if (chunks.length === 1 && chunks[0].byteLength === bytes) return chunks[0];
+    const out = new Uint8Array(bytes);
+    let at = 0;
+    chunks.forEach((c) => { out.set(c, at); at += c.byteLength; });
+    return out;
+  }
+
   /** 拉取网络文件快照（默认 fetch 可注入，便于测试与替换） */
   async function fetchSnapshot(rawUrl, opts) {
     opts = opts || {};
@@ -111,18 +143,28 @@
     }
 
     const snapshot = { name: name, ext: checked.ext, url: checked.url.href };
+    // 有流式 body 就按块读：超限在读取过程中就中止；老环境/测试替身没有 body 时回退整包读
+    const streamed = (res.body && typeof res.body.getReader === 'function') ? await readCapped(res.body) : null;
     if (isBinary) {
-      snapshot.arrayBuffer = await res.arrayBuffer();
-      if (snapshot.arrayBuffer.byteLength > URL_LIMIT_BYTES) {
-        throw new Error('文件超过 8MB 上限');
+      if (streamed) {
+        snapshot.arrayBuffer = concatChunks(streamed.chunks, streamed.bytes).buffer;
+      } else {
+        snapshot.arrayBuffer = await res.arrayBuffer();
+        if (snapshot.arrayBuffer.byteLength > URL_LIMIT_BYTES) {
+          throw new Error('文件超过 8MB 上限');
+        }
       }
       snapshot.checksum = checksumBytes(snapshot.arrayBuffer);
     } else {
-      snapshot.text = await res.text();
-      let byteLen = snapshot.text.length;
-      try { byteLen = new Blob([snapshot.text]).size; } catch (e) { /* 退化到字符数 */ }
-      if (byteLen > URL_LIMIT_BYTES) {
-        throw new Error('文件超过 8MB 上限（' + Math.round(byteLen / 1024 / 1024) + 'MB）');
+      if (streamed) {
+        snapshot.text = new TextDecoder('utf-8').decode(concatChunks(streamed.chunks, streamed.bytes));
+      } else {
+        snapshot.text = await res.text();
+        let byteLen = snapshot.text.length;
+        try { byteLen = new Blob([snapshot.text]).size; } catch (e) { /* 退化到字符数 */ }
+        if (byteLen > URL_LIMIT_BYTES) {
+          throw new Error('文件超过 8MB 上限（' + Math.round(byteLen / 1024 / 1024) + 'MB）');
+        }
       }
       snapshot.checksum = checksumText(snapshot.text);
     }

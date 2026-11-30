@@ -101,7 +101,10 @@ function inspect() {
     bad('缺少 ' + LEDGER_REL + ' 或其中 lastReleased 无效');
   } else {
     const last = ledger.lastReleased;
-    const curCache = cacheNum(/const CACHE = '([^']+)'/.exec(read('sw.js') || '')[1]);
+    /* L-34：sw.js 缺 `const CACHE = …`（文件被清空/被改名）时旧写法 `exec(...)[1]` 会抛
+       TypeError 崩栈，用户看到的是堆栈而不是「哪条判据没过」。这里先取匹配再取值。 */
+    const cacheMatch = /const CACHE = '([^']+)'/.exec(read('sw.js') || '');
+    const curCache = cacheMatch ? cacheNum(cacheMatch[1]) : NaN;
     const lastCache = cacheNum(last.cache);
     if (!isFinite(curCache)) bad('sw.js 的 CACHE 不是 qforge-vNN 形式');
     else if (!isFinite(lastCache)) bad('台账中的 cache 不是 qforge-vNN 形式：' + last.cache);
@@ -144,7 +147,7 @@ if (SELFTEST) {
   };
   const run = () => spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--root', tmp], {
     encoding: 'utf8', cwd: tmp
-  }).status;
+  });
   let ok = true;
   const cases = [
     ['基线（未改动）', () => {}, 0],
@@ -158,15 +161,25 @@ if (SELFTEST) {
       const p = path.join(tmp, 'sw.js');
       const s = fs.readFileSync(p, 'utf8').replace(/const CACHE = '[^']+'/, "const CACHE = 'qforge-v1'");
       fs.writeFileSync(p, s);
-    }, 1]
+    }, 1],
+    // L-34：CACHE 声明整行缺失时必须给出可读判据，而不是 TypeError 堆栈
+    ['sw.js 缺 CACHE 声明', () => {
+      const p = path.join(tmp, 'sw.js');
+      const s = fs.readFileSync(p, 'utf8').replace(/const CACHE = '[^']+';?/, '');
+      fs.writeFileSync(p, s);
+    }, 1, 'CACHE']
   ];
   try {
-    cases.forEach(([name, mutate, want]) => {
+    cases.forEach(([name, mutate, want, expectText]) => {
       reset();
       mutate();
-      const status = run();
-      const hit = status === want;
-      console.log('[selftest] ' + name + ' → exit=' + status + '（期望 ' + want + '）' + (hit ? ' 已拦截/通过' : ' 判据失效'));
+      const r = run();
+      const text = (r.stdout || '') + (r.stderr || '');
+      const hit = r.status === want && (!expectText || text.indexOf(expectText) >= 0)
+        && text.indexOf('TypeError') < 0;
+      console.log('[selftest] ' + name + ' → exit=' + r.status
+        + (expectText ? '（需含「' + expectText + '」且无堆栈）' : '') + '（期望 ' + want + '）'
+        + (hit ? ' 已拦截/通过' : ' 判据失效'));
       if (!hit) ok = false;
     });
   } finally {
@@ -180,18 +193,23 @@ const { errors, lines } = inspect();
 /* --release：先确认所有日常判据通过，再要求本次确实 bump 过 CACHE，最后写台账 */
 if (RELEASE && errors.length === 0) {
   const pkg = JSON.parse(read('package.json'));
-  const curCache = /const CACHE = '([^']+)'/.exec(read('sw.js'))[1];
-  const ledger = JSON.parse(read(LEDGER_REL));
-  if (cacheNum(curCache) <= cacheNum(ledger.lastReleased.cache)) {
-    errors.push('--release 要求 CACHE 严格大于台账（当前 ' + curCache + '，台账 ' + ledger.lastReleased.cache + '）：本次未 bump');
+  const relCacheMatch = /const CACHE = '([^']+)'/.exec(read('sw.js') || '');
+  if (!relCacheMatch) {
+    errors.push('sw.js 缺少 `const CACHE = \'qforge-vNN\'` 声明：无法写发布台账');
   } else {
-    ledger.lastReleased = {
-      version: pkg.version,
-      cache: curCache,
-      date: new Date().toISOString().slice(0, 10)
-    };
-    fs.writeFileSync(path.join(ROOT, LEDGER_REL), JSON.stringify(ledger, null, 2) + '\n');
-    lines.push('  ✓ 已写入发布台账：' + pkg.version + ' / ' + curCache + ' / ' + ledger.lastReleased.date);
+    const curCache = relCacheMatch[1];
+    const ledger = JSON.parse(read(LEDGER_REL));
+    if (cacheNum(curCache) <= cacheNum(ledger.lastReleased.cache)) {
+      errors.push('--release 要求 CACHE 严格大于台账（当前 ' + curCache + '，台账 ' + ledger.lastReleased.cache + '）：本次未 bump');
+    } else {
+      ledger.lastReleased = {
+        version: pkg.version,
+        cache: curCache,
+        date: new Date().toISOString().slice(0, 10)
+      };
+      fs.writeFileSync(path.join(ROOT, LEDGER_REL), JSON.stringify(ledger, null, 2) + '\n');
+      lines.push('  ✓ 已写入发布台账：' + pkg.version + ' / ' + curCache + ' / ' + ledger.lastReleased.date);
+    }
   }
 }
 

@@ -243,6 +243,33 @@ section('真实 HTTP 集成：本地 CORS WebDAV 验证端点（预检 / PUT / G
   await QB.Assets.clear();
 }
 
+section('P1-07 WebDAV 体积按 UTF-8 字节（中文题库不再显示偏小）');
+{
+  const headersOf = (map) => ({ get: (n) => (map && map[n] != null ? String(map[n]) : null) });
+  QB.Storage.set('banks', [{ id: 'b-cn', name: '计算机基础（中文题库）', createdAt: 1 }]);
+  QB.Storage.set('questions:b-cn:0', [
+    { id: 'q-cn-1', type: 'judge', question: 'HTTP/2 相比 HTTP/1.1 支持多路复用', options: [], answer: '正确' }
+  ]);
+  let sent = null;
+  const f = (url, opts) => {
+    const m = (opts && opts.method) || 'GET';
+    if (m === 'PUT') sent = { body: opts.body, headers: opts.headers };
+    return Promise.resolve({
+      status: m === 'PUT' ? 201 : 200, headers: headersOf({}),
+      arrayBuffer: async () => new ArrayBuffer(0)
+    });
+  };
+  const r = await D.upload({ config: CONF, fetch: f, force: true });
+  ok(!!sent && typeof sent.body === 'string', '无图片时上传体是 JSON 字符串');
+  const bytes = Buffer.byteLength(sent.body, 'utf8');
+  eq(r.size, bytes, 'r.size 与上传体 UTF-8 字节数一致（实测 ' + r.size + ' / ' + bytes + '）');
+  ok(bytes > sent.body.length, '中文体字节数 > 字符数（旧实现按 length 会偏小：' +
+    sent.body.length + ' vs ' + bytes + '）');
+  eq(D.getConfig().lastSize, bytes, 'lastSize 记录字节数（无 ETag 服务靠它判冲突）');
+  const kb = Math.round(r.size / 1024);
+  eq(kb, Math.round(bytes / 1024), '弹窗显示的 KB 与字节口径一致');
+}
+
 section('P1-11 上传前冲突检测（ETag / If-Match / 降级）');
 {
   const headersOf = (map) => ({ get: (n) => (map && map[n] != null ? String(map[n]) : null) });

@@ -381,6 +381,23 @@
     return true;
   }
 
+  /** 解析失败时补一句人话（保留原错误为 cause） */
+  function wrapParseError(cause, message) {
+    const err = new Error(message);
+    err.cause = cause;
+    if (cause && cause.code) err.code = cause.code;
+    return err;
+  }
+
+  /** 解析 JSON，失败时把 SyntaxError 换成用户能看懂的一句话 */
+  function parseJsonOr(text, label) {
+    try { return JSON.parse(text); }
+    catch (e) {
+      throw wrapParseError(e, label + '不是合法 JSON（' + ((e && e.message) || '解析失败') +
+        '）；请确认选中的是本应用导出的 .json/.qfbk，且文件未被截断或改写');
+    }
+  }
+
   /** 解析备份文件：自动识别 ZIP 包（PK 头）或 JSON */
   async function parseBackupFile(buffer) {
     const limit = backupLimits();
@@ -393,13 +410,18 @@
     }
     const bytes = new Uint8Array(buffer);
     if (QB.Qbk.isZipBytes(bytes)) {
-      const bundle = await QB.Qbk.parseBundle(buffer, { jsonName: 'backup.json' });
-      const backup = JSON.parse(bundle.text);
+      let bundle;
+      try {
+        bundle = await QB.Qbk.parseBundle(buffer, { jsonName: 'backup.json' });
+      } catch (e) {
+        throw wrapParseError(e, '备份包无法解析（' + ((e && e.message) || 'ZIP 结构损坏或缺少 backup.json') +
+          '）；请确认选中的是本应用导出的 .qfbk，或重新导出后再试');
+      }
+      const backup = parseJsonOr(bundle.text, '备份包内的 backup.json ');
       assertKeyLimit(backup);
       return { backup: backup, assets: bundle.assets };
     }
-    const text = QB.decodeUtf8(bytes);
-    const backup = JSON.parse(text);
+    const backup = parseJsonOr(QB.decodeUtf8(bytes), '备份文件');
     assertKeyLimit(backup);
     return { backup: backup, assets: [] };
   }

@@ -130,7 +130,13 @@ section('四参数：保留率单调性与基线 / 衰减锚点不变');
   eq(d80.difficulty, d95.difficulty, '不同保留率下难度不变');
   eq(QB.FSRS.factorOf(W), QB.FSRS.FACTOR, 'factorOf(W) 恒等于导出基线 FACTOR');
   eq(QB.FSRS.decayOf(W), QB.FSRS.DECAY, 'decayOf(W) 恒等于导出基线 DECAY');
-  eq(QB.FSRS.retrievability(prev, now, W), QB.FSRS.retrievability(prev, now, W), 'powerDecay 可提取性不依赖保留率');
+  // H-08：以前这里是自己跟自己比（恒真）。改成可红的两条性质：
+  // ① 可提取性只由「已过天数 / 稳定度」决定，取值必须在 (0,1)；
+  // ② 时间翻倍后可提取性必须严格下降（衰减真的是函数，不是常量）。
+  const rv = QB.FSRS.retrievability(prev, now, W);
+  const rv2 = QB.FSRS.retrievability(prev, now + 4000 * DAY, W);
+  ok(rv > 0 && rv < 1, 'powerDecay 可提取性落在开区间 (0,1)（' + rv + '）');
+  ok(rv2 < rv, '时间翻倍后可提取性严格下降（' + rv2 + ' < ' + rv + '）');
 }
 function snap2(st) {
   return { due: st.due, stability: st.stability, difficulty: st.difficulty, reps: st.reps, lapses: st.lapses };
@@ -341,8 +347,12 @@ section('二期 fuzz：题库开关 / 幅度上限 / 确定性（默认关闭）
   const b = QB.FSRS.review(p, R.good, T0 + 30 * DAY, W, { sched: on });
   deep(snap2(a), snap2(b), 'sched.fuzz=true：同输入同输出（确定性）');
   eq(a.stability, QB.FSRS.review(p, R.good, T0 + 30 * DAY, W).stability, 'fuzz 不改变稳定度');
-  ok(a.due !== QB.FSRS.review(p, R.good, T0 + 30 * DAY, W).due
-    || S.normalize({ fuzz: true, fuzzMaxDays: 1 }).fuzzMaxDays === 1, 'sched.fuzz 进入调度路径');
+  // H-08：以前是 `a.due !== 无fuzz.due || normalize(...).fuzzMaxDays === 1`，右半边恒真 → 断言恒过。
+  // 改成直接证明「开关真的把 fuzz 应用到了 due 上」：同一输入、开/关 fuzz 的 due 必须不同。
+  const plainDue = QB.FSRS.review(p, R.good, T0 + 30 * DAY, W).due;
+  const fuzzDue = a.due;
+  ok(fuzzDue !== plainDue,
+    'sched.fuzz 进入调度路径：开关前后 due 不同（' + plainDue + ' → ' + fuzzDue + '）');
 
   // SRSStore 自动派生 seed：同库同题同 reps 结果可复现，且与显式 seed 路径同构
   const fb = await QB.DB.banks.create({ name: 'fuzz 库' });

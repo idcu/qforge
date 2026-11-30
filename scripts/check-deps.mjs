@@ -77,6 +77,60 @@ function lex(src) {
   return out;
 }
 
+/**
+ * 只去注释、保留字符串的轻量扫描结果（M-15：下标写法 `QB['X']` 必须看得见）。
+ * 换行原样保留，因此行号与原文一致。
+ */
+function stripComments(src) {
+  let out = '';
+  let i = 0;
+  let mode = 'code';
+  while (i < src.length) {
+    const c = src[i], n = src[i + 1];
+    if (mode === 'line') { if (c === '\n') { mode = 'code'; out += '\n'; } i++; continue; }
+    if (mode === 'block') { if (c === '*' && n === '/') { i += 2; mode = 'code'; continue; } out += c === '\n' ? '\n' : ' '; i++; continue; }
+    if (mode === 'sq' || mode === 'dq' || mode === 'bt') {
+      out += c;
+      if (c === '\\') { out += src[i + 1] || ''; i += 2; continue; }
+      if (c === (mode === 'sq' ? "'" : mode === 'dq' ? '"' : '`')) mode = 'code';
+      i++;
+      continue;
+    }
+    if (c === '/' && n === '/') { mode = 'line'; i += 2; continue; }
+    if (c === '/' && n === '*') { mode = 'block'; i += 2; continue; }
+    if (c === "'") { mode = 'sq'; out += c; i++; continue; }
+    if (c === '"') { mode = 'dq'; out += c; i++; continue; }
+    if (c === '`') { mode = 'bt'; out += c; i++; continue; }
+    out += c; i++;
+  }
+  return out;
+}
+
+/**
+ * 代码里对 `QB.<sym>` 的引用（点号 / 下标 / 从 QB 解构三种写法都算引用）。
+ * 点号在 lex 结果（字符串已抹空）上扫，避免提示文案里的 "QB.Xxx" 被当成依赖；
+ * 下标与解构必须看见字符串内容，因此在 stripComments 结果上扫。
+ * 返回 [{sym, line}]。
+ */
+function qbRefs(raw, lexed) {
+  const out = [];
+  const lineOf = (text, idx) => text.slice(0, idx).split('\n').length;
+  let m;
+  const dot = /\bQB\s*\.\s*([A-Za-z_$][\w$]*)/g;
+  while ((m = dot.exec(lexed)) !== null) out.push({ sym: 'QB.' + m[1], line: lineOf(lexed, m.index) });
+  const bracket = /\bQB\s*\[\s*['"]([A-Za-z_$][\w$]*)['"]\s*\]/g;
+  while ((m = bracket.exec(raw)) !== null) out.push({ sym: 'QB.' + m[1], line: lineOf(raw, m.index) });
+  const des = /\{([^{}]*)\}\s*=\s*QB\b/g;
+  while ((m = des.exec(raw)) !== null) {
+    const line = lineOf(raw, m.index);
+    m[1].split(',').map((s) => s.trim()).filter(Boolean).forEach((part) => {
+      const key = part.replace(/^\.\.\./, '').split(/[:=]/)[0].trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(key)) out.push({ sym: 'QB.' + key, line });
+    });
+  }
+  return out;
+}
+
 const TIER_RANK = { L0: 0, L1: 1, L2: 2, L3: 3 };
 const rank = (t) => (t in TIER_RANK ? TIER_RANK[t] : -1);
 const today = new Date().toISOString().slice(0, 10);
@@ -114,12 +168,17 @@ function analyze() {
   const expired = [];
   const upwardAllowed = new Set();
   (allow.upward || []).forEach((e) => {
-    if (e.until && e.until < today) expired.push('向上引用例外已到期：' + e.from + ' → ' + e.to + '（until ' + e.until + '）');
+    // P0-03b：例外必须写到期日。缺 until 以前等于「永不到期」，现在直接判红。
+    if (!e.until) expired.push('向上引用例外缺少 until：' + e.from + ' → ' + e.to + '（每条必须带到期日）');
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(e.until)) expired.push('向上引用例外 until 格式错误：' + e.from + ' → ' + e.to + '（' + e.until + '）');
+    else if (e.until < today) expired.push('向上引用例外已到期：' + e.from + ' → ' + e.to + '（until ' + e.until + '）');
     upwardAllowed.add(e.from + '->' + e.to);
   });
   const cycleAllowed = new Set();
   (allow.cycles || []).forEach((e) => {
-    if (e.until && e.until < today) expired.push('环例外已到期：' + (e.modules || []).join('↔') + '（until ' + e.until + '）');
+    if (!e.until) expired.push('环例外缺少 until：' + (e.modules || []).join('↔') + '（每条必须带到期日）');
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(e.until)) expired.push('环例外 until 格式错误：' + (e.modules || []).join('↔') + '（' + e.until + '）');
+    else if (e.until < today) expired.push('环例外已到期：' + (e.modules || []).join('↔') + '（until ' + e.until + '）');
     cycleAllowed.add((e.modules || []).slice().sort().join('|'));
   });
 
@@ -139,21 +198,17 @@ function analyze() {
   modules.forEach((m) => {
     const abs = path.join(ROOT, m.file);
     if (!fs.existsSync(abs)) return;
-    const code = lex(fs.readFileSync(abs, 'utf8'));
+    const src = fs.readFileSync(abs, 'utf8');
     const mine = new Set((m.allowUpward || []).map((a) => a.id));
-    const re = /\bQB\.([A-Za-z_$][\w$]*)/g;
-    let hit;
     const seen = new Map();
-    while ((hit = re.exec(code)) !== null) {
-      const sym = 'QB.' + hit[1];
-      const to = owner.get(sym);
-      if (!to || to === m.id) continue;
-      const line = code.slice(0, hit.index).split('\n').length;
+    qbRefs(stripComments(src), lex(src)).forEach((ref) => {
+      const to = owner.get(ref.sym);
+      if (!to || to === m.id) return;
       if (!seen.has(to)) seen.set(to, { symbols: new Set(), lines: [] });
       const rec = seen.get(to);
-      rec.symbols.add(sym);
-      if (rec.lines.length < 5) rec.lines.push(line);
-    }
+      rec.symbols.add(ref.sym);
+      if (rec.lines.indexOf(ref.line) < 0 && rec.lines.length < 5) rec.lines.push(ref.line);
+    });
     const toTier = (id) => (byId.get(id) || {}).tier;
     seen.forEach((rec, to) => {
       edges.push({ from: m.id, to });
@@ -235,10 +290,24 @@ if (SELFTEST) {
       const p = path.join(tmp, 'js/utils/helpers.js');
       fs.appendFileSync(p, '\nQB.Exporters.exportJSON();\n');
     }, 1],
+    ['L0 helpers 用下标写法绕过点号（QB["Exporters"]）', () => {
+      const p = path.join(tmp, 'js/utils/helpers.js');
+      fs.appendFileSync(p, '\nQB["Exporters"].exportJSON();\n');
+    }, 1],
+    ['L0 helpers 用解构写法绕过点号（const { Exporters } = QB）', () => {
+      const p = path.join(tmp, 'js/utils/helpers.js');
+      fs.appendFileSync(p, '\nconst { Exporters: E } = QB;\nE.exportJSON();\n');
+    }, 1],
     ['删掉一条存量环例外', () => {
       const p = path.join(tmp, 'contracts/deps-allow.json');
       const j = JSON.parse(fs.readFileSync(p, 'utf8'));
       j.cycles = (j.cycles || []).slice(1);
+      fs.writeFileSync(p, JSON.stringify(j, null, 2));
+    }, 1],
+    ['环例外缺少 until（P0-03b 必须判红）', () => {
+      const p = path.join(tmp, 'contracts/deps-allow.json');
+      const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+      delete j.cycles[0].until;
       fs.writeFileSync(p, JSON.stringify(j, null, 2));
     }, 1]
   ];

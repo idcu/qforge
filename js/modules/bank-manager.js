@@ -20,7 +20,7 @@
           (modal) => {
             const nameEl = modal.querySelector('#bk-name');
             nameEl.focus();
-            modal.querySelector('[data-action="modal-cancel"]').onclick = () => { UI.closeModal(); resolve(null); };
+            modal.querySelector('[data-action="modal-cancel"]').onclick = () => { resolve(null); UI.closeModal(); };
             const ok = async () => {
               const name = nameEl.value.trim();
               if (!name) { UI.toast('请填写题库名称', 'err'); return; }
@@ -30,16 +30,18 @@
                   category: modal.querySelector('#bk-cat').value.trim(),
                   description: modal.querySelector('#bk-desc').value.trim()
                 });
+                resolve(bank);
                 UI.closeModal();
                 UI.toast('题库已创建', 'ok');
-                resolve(bank);
               } catch (e) {
                 UI.toast('创建失败：' + (e && e.message ? e.message : e), 'err');
               }
             };
             modal.querySelector('[data-action="modal-ok"]').onclick = ok;
             nameEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
-          }
+          },
+          // M-07：Esc 关闭也必须 settle（按钮路径先 resolve 再关窗，重复 resolve 无副作用）
+          () => resolve(null)
         );
       });
     },
@@ -56,7 +58,7 @@
           (modal) => {
             const nameEl = modal.querySelector('#bk-name');
             nameEl.focus();
-            modal.querySelector('[data-action="modal-cancel"]').onclick = () => { UI.closeModal(); resolve(null); };
+            modal.querySelector('[data-action="modal-cancel"]').onclick = () => { resolve(null); UI.closeModal(); };
             modal.querySelector('[data-action="modal-ok"]').onclick = async () => {
               const name = nameEl.value.trim();
               if (!name) { UI.toast('题库名称不能为空', 'err'); return; }
@@ -70,15 +72,17 @@
                 UI.toast(e && e.code === 'CONFLICT'
                   ? '题库已在其他设备修改，请刷新后重试'
                   : '保存失败：' + (e && e.message ? e.message : e), 'err');
-                UI.closeModal();
                 resolve(null);
+                UI.closeModal();
                 return;
               }
+              resolve(updated);
               UI.closeModal();
               UI.toast('已保存', 'ok');
-              resolve(updated);
             };
-          }
+          },
+          // M-07：Esc 关闭也必须 settle（按钮路径先 resolve 再关窗，重复 resolve 无副作用）
+          () => resolve(null)
         );
       });
     },

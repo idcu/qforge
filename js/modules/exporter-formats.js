@@ -200,7 +200,9 @@
       eol: '\r\n',
       bom: true,
       quoteChars: /[",\r\n]/,
-      guardFormula: /^[=+@]|^-\D/
+      // L-24：公式注入前缀集补 \t / \r（OWASP 的完整集合）；仍保留 ^-\D 细化，
+      // 负数（-5）不加前缀，避免把数值单元格写成文本。
+      guardFormula: /^[=+@\t\r]|^-\D/
     });
   }
 

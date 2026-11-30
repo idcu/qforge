@@ -41,9 +41,12 @@
     metaOf(bankId) {
       return QuestionShards.parseMeta(Storage.getScoped(K.questionsMeta(bankId), bankId, null));
     },
-    /** 磁盘权威清单（跨标签并发时绕过本页缓存；append 的读-改-写基线） */
-    metaOfFresh(bankId) {
-      return QuestionShards.parseMeta(Storage.getScopedFresh(K.questionsMeta(bankId), bankId, null));
+    /**
+     * 磁盘权威清单（**真读盘**）：IDB 模式下走 `Storage.readBackScoped` 发真实 IDB 读，
+     * 不再命中本页缓存。append 的读-改-写基线与「写后回读校验」只有真读盘才成立（H-01）。
+     */
+    async metaOfFresh(bankId) {
+      return QuestionShards.parseMeta(await Storage.readBackScoped(K.questionsMeta(bankId), bankId, null));
     },
     setMeta(bankId, meta) { Storage.set(K.questionsMeta(bankId), meta); },
 
@@ -53,10 +56,10 @@
       const s = Storage.getScoped(K.questionShard(bankId, i), bankId, []);
       return Array.isArray(s) ? s : [];
     },
-    /** 磁盘权威分片（绕过本页缓存） */
-    shardOfFresh(bankId, i) {
+    /** 磁盘权威分片（真读盘） */
+    async shardOfFresh(bankId, i) {
       Storage.assertQuestionShardLoaded(bankId, i);
-      const s = Storage.getScopedFresh(K.questionShard(bankId, i), bankId, []);
+      const s = await Storage.readBackScoped(K.questionShard(bankId, i), bankId, []);
       return Array.isArray(s) ? s : [];
     },
     setShard(bankId, i, arr) { Storage.set(K.questionShard(bankId, i), arr); },
@@ -85,6 +88,12 @@
       return Array.isArray(legacy) ? legacy : [];
     },
 
+    /** 旧单 blob（**真读盘**）：写路径（append 迁移为分片的基线）用，避免拿本页过期缓存当权威 */
+    async legacyOfDisk(bankId) {
+      const legacy = await Storage.readBackScoped(K.questions(bankId), bankId, []);
+      return Array.isArray(legacy) ? legacy : [];
+    },
+
     /**
      * 按清单顺序拼接分片（分片顺序语义的唯一实现）。getShard(i) → 第 i 个分片数组。
      * 纯函数（不碰 Storage），供 readAll 与备份跨布局转换共用。
@@ -108,11 +117,12 @@
       return QuestionShards.concatShards(meta, (i) => QuestionShards.shardOf(bankId, i));
     },
 
-    /** 全量题目（绕过本页缓存，读磁盘权威分片；回滚与并发校验用） */
-    readAllFresh(bankId) {
-      const meta = QuestionShards.metaOfFresh(bankId);
-      if (!meta) return QuestionShards.legacyOf(bankId).slice();
-      return QuestionShards.concatShards(meta, (i) => QuestionShards.shardOfFresh(bankId, i));
+    /** 全量题目（绕过本页缓存，**真读盘**；回滚与并发校验用） */
+    async readAllFresh(bankId) {
+      const meta = await QuestionShards.metaOfFresh(bankId);
+      if (!meta) return (await QuestionShards.legacyOfDisk(bankId)).slice();
+      const parts = await Promise.all(meta.sizes.map((_, i) => QuestionShards.shardOfFresh(bankId, i)));
+      return QuestionShards.concatShards(meta, (i) => parts[i]);
     },
 
     /** 按需读取 [start,end)：只解析覆盖该区间的分片，前置分片仅按清单长度跳过 */
@@ -171,19 +181,21 @@
      * 追加题目到尾部：只重写尾分片与新增分片，前置分片零写入。
      * P0-3：并发安全 = 以磁盘权威清单/尾分片为基线（不用本页可能过期的缓存），
      * 按 id 取并集后写入，写后回读校验；被其它标签覆盖则重试，仍冲突则显式报错（不静默丢题）。
+     * H-01：基线与回读都走 `*Fresh`（IDB 模式下是真 IDB 读），否则校验恒真。
      */
-    append(bankId, items) {
+    async append(bankId, items) {
       if (!items || !items.length) return;
       const ATTEMPTS = 3;
       for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-        const meta = QuestionShards.metaOfFresh(bankId);
+        const meta = await QuestionShards.metaOfFresh(bankId);
         if (!meta) {
           // 旧单 blob 或空库：权威读取后整表写入（writeAll 内部按分片重建）
-          QuestionShards.writeAll(bankId, QuestionShards.legacyOf(bankId).concat(items));
+          QuestionShards.writeAll(bankId, (await QuestionShards.legacyOfDisk(bankId)).concat(items));
+          await Storage.flush();
           return;
         }
         let idx = meta.sizes.length ? meta.sizes.length - 1 : 0;
-        let shard = meta.sizes.length ? QuestionShards.shardOfFresh(bankId, idx) : [];
+        let shard = meta.sizes.length ? await QuestionShards.shardOfFresh(bankId, idx) : [];
         const present = new Set();
         shard.forEach((q) => { if (q && q.id) present.add(q.id); });
         const pending = items.filter((it) => !(it && it.id && present.has(it.id)));
@@ -202,14 +214,15 @@
         sizes[idx] = shard.length;
         const nextMeta = { v: META_VERSION, shardSize: SHARD_SIZE, count: meta.count + pending.length, sizes: sizes };
         QuestionShards.setMeta(bankId, nextMeta);
-        // LS 模式立即落盘，保证回读校验看到的是磁盘权威值（IDB 模式由持久化层排队）
+        // LS 模式立即落盘，保证回读校验看到的是磁盘权威值；IDB 模式必须先 flush 再回读
         try {
           const flushing = Storage.forceSync();
           if (flushing && typeof flushing.catch === 'function') flushing.catch(() => {});
         } catch (e) { throw e; }
+        await Storage.flush();
         // 回读校验：期间若有其它标签覆盖，重新以权威值合并（并集保证幂等）
-        const checkMeta = QuestionShards.metaOfFresh(bankId);
-        const checkTail = QuestionShards.shardOfFresh(bankId, idx);
+        const checkMeta = await QuestionShards.metaOfFresh(bankId);
+        const checkTail = await QuestionShards.shardOfFresh(bankId, idx);
         const metaOk = checkMeta && checkMeta.count === nextMeta.count &&
           checkMeta.sizes.length === nextMeta.sizes.length && checkMeta.sizes[idx] === sizes[idx];
         const tailOk = JSON.stringify(checkTail) === JSON.stringify(shard);
@@ -235,15 +248,15 @@
       return null;
     },
 
-    /** 定位题目（磁盘权威读取，绕过本页缓存；#11 update/remove 的写入前基线） */
-    locateFresh(bankId, id) {
-      const meta = QuestionShards.metaOfFresh(bankId);
+    /** 定位题目（**真读盘**；#11 update/remove 的写入前基线） */
+    async locateFresh(bankId, id) {
+      const meta = await QuestionShards.metaOfFresh(bankId);
       if (!meta) {
-        const pos = QuestionShards.legacyOf(bankId).findIndex((q) => q && q.id === id);
+        const pos = (await QuestionShards.legacyOfDisk(bankId)).findIndex((q) => q && q.id === id);
         return pos >= 0 ? { legacy: true, pos: pos } : null;
       }
       for (let i = 0; i < meta.sizes.length; i++) {
-        const pos = QuestionShards.shardOfFresh(bankId, i).findIndex((q) => q && q.id === id);
+        const pos = (await QuestionShards.shardOfFresh(bankId, i)).findIndex((q) => q && q.id === id);
         if (pos >= 0) return { legacy: false, idx: i, pos: pos };
       }
       return null;

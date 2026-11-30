@@ -208,33 +208,33 @@
       '<p class="li-meta">控制「今日复习」每轮最多排入的题量，顺序为：学习中（分钟级）→ 到期复习 → 新题。' +
       '设为 0 表示该组本轮不排。</p>' +
       '<div class="qe-grid sched-grid">' +
-      '<div><label class="qe-label">每日新题上限</label>' +
+      '<div><label class="qe-label" for="sched-new">每日新题上限</label>' +
       '<input type="number" min="0" max="9999" id="sched-new" aria-label="每日新题上限" value="' + s.newPerDay + '" /></div>' +
-      '<div><label class="qe-label">每日复习上限</label>' +
+      '<div><label class="qe-label" for="sched-rev">每日复习上限</label>' +
       '<input type="number" min="0" max="9999" id="sched-rev" aria-label="每日复习上限" value="' + s.reviewPerDay + '" /></div>' +
-      '<div><label class="qe-label">目标保留率（' + QB.SchedSettings.RETENTION_MIN + '–' +
+      '<div><label class="qe-label" for="sched-rr">目标保留率（' + QB.SchedSettings.RETENTION_MIN + '–' +
       QB.SchedSettings.RETENTION_MAX + '）</label>' +
       '<input type="number" min="' + QB.SchedSettings.RETENTION_MIN + '" max="' +
       QB.SchedSettings.RETENTION_MAX + '" step="0.01" id="sched-rr" aria-label="目标保留率" value="' + s.requestRetention + '" /></div>' +
-      '<div><label class="qe-label">最大间隔（天）</label>' +
+      '<div><label class="qe-label" for="sched-max">最大间隔（天）</label>' +
       '<input type="number" min="' + QB.SchedSettings.MAX_INTERVAL_MIN + '" max="' +
       QB.SchedSettings.MAX_INTERVAL_MAX + '" id="sched-max" aria-label="最大间隔（天）" value="' + s.maximumIntervalDays + '" /></div>' +
-      '<div><label class="qe-label">学习步骤（秒，逗号分隔 1–4 个）</label>' +
+      '<div><label class="qe-label" for="sched-steps">学习步骤（秒，逗号分隔 1–4 个）</label>' +
       '<input type="text" id="sched-steps" aria-label="学习步骤（秒）" value="' + s.learningSteps.join(',') + '" /></div>' +
-      '<div><label class="qe-label">难卡阈值（0=关闭）</label>' +
+      '<div><label class="qe-label" for="sched-leech">难卡阈值（0=关闭）</label>' +
       '<input type="number" min="0" max="9999" id="sched-leech" aria-label="难卡阈值" value="' + s.leechThreshold + '" /></div>' +
-      '<div><label class="qe-label">难卡命中后动作</label>' +
+      '<div><label class="qe-label" for="sched-leech-action">难卡命中后动作</label>' +
       '<select id="sched-leech-action" aria-label="难卡命中后动作">' +
       '<option value="none"' + (s.leechAction === 'none' ? ' selected' : '') + '>仅徽标（默认）</option>' +
       '<option value="tag"' + (s.leechAction === 'tag' ? ' selected' : '') + '>标记为难卡</option>' +
       '</select></div>' +
-      '<div><label class="qe-label">间隔模糊（默认关闭）</label>' +
+      '<div><div class="qe-label">间隔模糊（默认关闭）</div>' +
       '<label class="sched-check">' +
       '<input type="checkbox" id="sched-fuzz"' + (s.fuzz ? ' checked' : '') + ' aria-label="间隔模糊开关" /> 开启</label></div>' +
-      '<div><label class="qe-label">模糊幅度上限（天，0=官方规则）</label>' +
+      '<div><label class="qe-label" for="sched-fuzzmax">模糊幅度上限（天，0=官方规则）</label>' +
       '<input type="number" min="0" max="' + QB.SchedSettings.MAX_INTERVAL_MAX + '" step="1" id="sched-fuzzmax" ' +
       'aria-label="模糊幅度上限（天）" value="' + s.fuzzMaxDays + '" /></div>' +
-      '<div class="sched-days-wrap"><label class="qe-label">轻松日权重（周日→周六，100=不压缩）</label>' +
+      '<div class="sched-days-wrap"><div class="qe-label">轻松日权重（周日→周六，100=不压缩）</div>' +
       '<div class="sched-days">' +
       ['日', '一', '二', '三', '四', '五', '六'].map((n, i) =>
         '<label class="li-meta sched-day">周' + n +

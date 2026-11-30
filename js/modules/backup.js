@@ -562,7 +562,7 @@
           '<div class="modal-actions"><button class="btn btn-ghost" data-bk="cancel">取消</button>' +
           '<button class="btn btn-danger" data-bk="ok">确认恢复</button></div>',
           (modal) => {
-            modal.querySelector('[data-bk="cancel"]').onclick = () => { QB.UIPort.closeModal(); resolve(null); };
+            modal.querySelector('[data-bk="cancel"]').onclick = () => { resolve(null); QB.UIPort.closeModal(); };
             modal.querySelector('[data-bk="ok"]').onclick = async () => {
               const mode = modal.querySelector('#bk-merge').checked ? 'merge' : 'replace';
               try {
@@ -571,22 +571,30 @@
                 if (!assetCheck.ok) throw new Error('资产校验失败：' + assetCheck.error);
                 const r = await applyBackup(backup, { mode: mode });
                 const imgCount = await P.restoreAssets(parsed.assets, mode);
+                resolve({ keys: r.keys, mode: mode, assets: imgCount });
                 QB.UIPort.closeModal();
                 QB.UIPort.toast('已恢复 ' + r.keys + ' 个数据键' + (imgCount ? '、' + imgCount + ' 张图片' : ''), 'ok');
-                resolve({ keys: r.keys, mode: mode, assets: imgCount });
               } catch (e) {
                 QB.UIPort.toast('恢复失败：' + e.message, 'err');
                 reject(e);
               }
             };
-          }
+          },
+          // M-07：Esc 关闭也必须 settle（按钮路径先 settle 再关窗）
+          () => resolve(null)
         );
       } catch (e) { reject(e); }
     });
   }
 
   function pickAndRestore() {
-    return new Promise((resolve, reject) => {
+    // 坏文件/坏 JSON/坏 ZIP 必须给可读提示并 resolve(null)，不能只留 unhandled rejection
+    // （旧实现按钮点了没反应，控制台一条红字，用户无从判断是文件坏了还是功能坏了）。
+    const fail = (e) => {
+      QB.UIPort.toast('恢复失败：' + ((e && e.message) || e), 'err');
+      if (typeof console !== 'undefined' && console.error) console.error('[backup] 恢复导入失败', e);
+      return null;
+    };    return new Promise((resolve) => {
       const input = document.createElement('input');
       input.type = 'file';
       input.accept = '.json,.qfbk,application/json,application/zip';
@@ -597,9 +605,9 @@
         reader.onload = async () => {
           try {
             resolve(await confirmRestore(await P.parseBackupFile(reader.result)));
-          } catch (e) { reject(e); }
+          } catch (e) { resolve(fail(e)); }
         };
-        reader.onerror = () => reject(new Error('读取文件失败'));
+        reader.onerror = () => resolve(fail(new Error('读取文件失败')));
         reader.readAsArrayBuffer(file);
       };
       document.body.appendChild(input);
@@ -667,8 +675,7 @@
             QB.UIPort.toast('已导出兼容旧版备份（schema ≤4）' + (r.assetCount ? '，含图片 ' + r.assetCount + ' 张' : ''), 'ok');
           } catch (e) { QB.UIPort.toast('旧版兼容导出失败：' + e.message, 'err'); }
         };
-        modal.querySelector('[data-bk="import"]').onclick = () => pickAndRestore();
-        modal.querySelector('[data-bk="auto-restore"]').onclick = async () => {
+        modal.querySelector('[data-bk="import"]').onclick = () => pickAndRestore();        modal.querySelector('[data-bk="auto-restore"]').onclick = async () => {
           try {
             const auto = await readAutoBackup();
             if (!auto) { QB.UIPort.toast('没有可用的迁移前自动备份', 'err'); return; }

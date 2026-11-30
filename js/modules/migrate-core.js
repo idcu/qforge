@@ -15,19 +15,32 @@
     return Number(QB.Storage.get(QB.KEYS.metaSchema, 0)) || 0;
   }
 
-  /** 迁移锁（owner + 时间戳）；返回是否抢到 */
-  function tryLock(owner) {
+  /**
+   * 迁移锁（owner + 时间戳）；返回是否抢到。
+   * H-01：读锁必须**真读盘**（IDB 下旧实现读本页缓存 → 两个标签可同时认为抢到）。
+   * 写后回读 + 一个宏任务沉降，让并发写入的两方都能看到对方（内存替身与浏览器下都成立）。
+   */
+  async function tryLock(owner) {
+    // LS 模式的 setSync 同步落盘，flush 是空操作；IDB 模式必须先 flush 才能被回读看到
+    const persist = async () => { if (QB.Storage.mode === 'idb') await QB.Storage.flush(); };
+    await persist();
     const now = Date.now();
-    const cur = QB.Storage.getFresh(QB.KEYS.metaMigrationLock, null);
+    const cur = await QB.Storage.readBack(QB.KEYS.metaMigrationLock, null);
     if (cur && cur.owner && cur.owner !== owner && now - (Number(cur.at) || 0) < LOCK_TTL_MS) return false;
     QB.Storage.setSync(QB.KEYS.metaMigrationLock, { owner: owner, at: now });
-    const check = QB.Storage.getFresh(QB.KEYS.metaMigrationLock, null);
+    await persist();
+    // 让同一轮并发抢锁的对方写入先落地：只有「回读到的 owner 是自己」才算抢到
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    const check = await QB.Storage.readBack(QB.KEYS.metaMigrationLock, null);
     return !!check && check.owner === owner;
   }
 
-  function releaseLock(owner) {
-    const cur = QB.Storage.getFresh(QB.KEYS.metaMigrationLock, null);
-    if (cur && cur.owner === owner) QB.Storage.remove(QB.KEYS.metaMigrationLock);
+  async function releaseLock(owner) {
+    const cur = await QB.Storage.readBack(QB.KEYS.metaMigrationLock, null);
+    if (cur && cur.owner === owner) {
+      QB.Storage.remove(QB.KEYS.metaMigrationLock);
+      if (QB.Storage.mode === 'idb') await QB.Storage.flush();
+    }
   }
 
   /**
@@ -37,12 +50,13 @@
    */
   function startLockHeartbeat(owner) {
     const timer = setInterval(() => {
-      try {
-        const cur = QB.Storage.getFresh(QB.KEYS.metaMigrationLock, null);
+      QB.Storage.readBack(QB.KEYS.metaMigrationLock, null).then((cur) => {
         if (cur && cur.owner === owner) {
           QB.Storage.setSync(QB.KEYS.metaMigrationLock, { owner: owner, at: Date.now() });
+          return QB.Storage.flush();
         }
-      } catch (_) { /* 续租失败不打断迁移；锁过期后由等待者接管 */ }
+        return null;
+      }).catch(() => { /* 续租失败不打断迁移；锁过期后由等待者接管 */ });
     }, LOCK_RENEW_MS);
     if (typeof timer.unref === 'function') timer.unref();
     return timer;
@@ -60,27 +74,32 @@
   function snapshotAll() {
     const keys = QB.Storage.keys();
     const src = QB.Store && typeof QB.Store.lsSource === 'function' ? QB.Store.lsSource() : null;
-    return {
-      keys: keys,
-      raws: keys.map((k) => {
-        let raw = src && typeof src.raw === 'function' ? src.raw(k) : null;
-        if (typeof raw !== 'string') {
-          const v = QB.Storage.get(k);
-          raw = v === undefined ? null : JSON.stringify(v);
-        }
-        return [k, raw];
-      })
-    };
+    // L-21：快照时就取不到原文的键单独登记。它们无法「回滚成某个值」，
+    // 但也不能在 restoreAll 里被 remove——那是把用户当前已有的数据直接删掉。
+    const unreadable = [];
+    const raws = keys.map((k) => {
+      let raw = src && typeof src.raw === 'function' ? src.raw(k) : null;
+      if (typeof raw !== 'string') {
+        const v = QB.Storage.get(k);
+        raw = v === undefined ? null : JSON.stringify(v);
+      }
+      if (typeof raw !== 'string') { unreadable.push(k); raw = null; }
+      return [k, raw];
+    });
+    return { keys: keys, raws: raws, unreadable: unreadable };
   }
 
   /**
    * 按迁移前快照回滚。
    * P1-15：某键快照串无法解析时**保留当前值**（不 set、不 remove）并记录，最后抛
    * ROLLBACK_PARTIAL——旧实现 remove 该键，等于把用户数据静默删掉。
+   * L-21：快照时就读不到的键（`unreadable`）同样保留当前值并计入 failed，
+   * 而不是按「快照值为 null」删键。
    * @returns {{failed:Array<string>}} 全部成功时 failed 为空
    */
   function restoreAll(snap) {
     if (!snap) return { failed: [] };
+    const unreadable = snap.unreadable || [];
     const current = QB.Storage.keys();
     // 引导标记（后端选择/迁移标记/schema 版本/锁）不参与「快照外删除」：
     // 它们描述「当前该用哪个后端」，回滚旧业务数据不应把后端选择也退回去。
@@ -93,7 +112,11 @@
     // 导致后续键没回滚；set 不立即落盘，最后 forceSync 一次性提交（仍失败则待写队列保留旧值重试）。
     const failed = [];
     snap.raws.forEach((pair) => {
-      if (pair[1] === null || pair[1] === undefined) { QB.Storage.remove(pair[0]); return; }
+      if (pair[1] === null || pair[1] === undefined) {
+        if (unreadable.indexOf(pair[0]) >= 0) { failed.push(pair[0]); return; }
+        QB.Storage.remove(pair[0]);
+        return;
+      }
       let value;
       try { value = JSON.parse(pair[1]); } catch (_) { failed.push(pair[0]); return; }
       QB.Storage.set(pair[0], value);

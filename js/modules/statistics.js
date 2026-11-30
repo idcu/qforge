@@ -66,6 +66,23 @@
       return QB.Time.dayStart(ts);
     },
 
+    /**
+     * 日历日序：按本地年月日折算成整数序号。
+     * 不能用 (dayStart - start) / 86400000：DST 时区里相邻两天相差 23/25 小时，
+     * 商会是小数，把当日计数写进数组的非下标属性（表现就是丢格、future 标记错位）。
+     */
+    _dayOrdinal(ts) {
+      const d = new Date(this._dayStart(ts));
+      return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / (24 * 60 * 60 * 1000));
+    },
+
+    /** 从该日 0 点起加 n 个日历日（跨 DST 仍是同一本地 0 点，而不是 ±n×24h） */
+    _dayAdd(ts, days) {
+      const d = new Date(this._dayStart(ts));
+      d.setDate(d.getDate() + days);
+      return this._dayStart(d.getTime());
+    },
+
     /** 该自然日所在周的周一 0 点 */
     _mondayStart(ts) {
       const d = new Date(this._dayStart(ts));
@@ -85,25 +102,25 @@
 
     /**
      * 近 N 周日答题热力（纯函数，周一为列首对齐 GitHub 风）
+     * 下标一律用日历日序（`_dayOrdinal`），DST 时区下不产生小数下标、不丢格。
      * @param {Array} records 历史记录（按 correct+wrong 统计当日答题量）
      * @returns {{weeks:number, cells:Array<{ts:number,count:number,level:number,future:boolean}>}}
      */
     dailyActivity(records, weeks, now) {
       const w = Math.max(1, Math.min(52, weeks || 12));
-      const DAY = 24 * 60 * 60 * 1000;
       const end = this._dayStart(now == null ? Date.now() : now);
-      const start = this._mondayStart(end - (w - 1) * 7 * DAY);
+      const start = this._mondayStart(this._dayAdd(end, -(w - 1) * 7));
       const total = w * 7;
       const counts = new Array(total).fill(0);
-      const todayIdx = (end - start) / DAY;
+      const startOrd = this._dayOrdinal(start);
+      const todayIdx = this._dayOrdinal(end) - startOrd;
       (records || []).forEach((r) => {
         if (!r.createdAt) return;
-        const day = this._dayStart(r.createdAt);
-        const idx = (day - start) / DAY;
+        const idx = this._dayOrdinal(r.createdAt) - startOrd;
         if (idx >= 0 && idx < total) counts[idx] += (r.correct || 0) + (r.wrong || 0);
       });
       const cells = counts.map((count, i) => ({
-        ts: start + i * DAY,
+        ts: this._dayAdd(start, i),
         count: count,
         level: this.activityLevel(count),
         future: i > todayIdx

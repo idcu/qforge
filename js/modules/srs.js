@@ -20,13 +20,13 @@
     return (state.due == null ? now : state.due) <= now;
   }
 
-  /** 是否「今日到期」（到期时间不晚于今日 23:59:59，含逾期；按运行环境本地自然日） */
+  /** 是否「今日到期」（到期时间不晚于今日 23:59:59，含逾期；按运行环境本地自然日）
+   *  自然日边界只有 QB.Time 一套实现（@idcu/core-util 的 dayStart/endOfDay），
+   *  这里不再自己 setHours，避免与统计口径各自演化（L-13） */
   function isDueToday(state, now) {
     now = now == null ? Date.now() : now;
     if (!state) return true;
-    const end = new Date(now);
-    end.setHours(23, 59, 59, 999);
-    return (state.due == null ? now : state.due) <= end.getTime();
+    return (state.due == null ? now : state.due) <= QB.Time.endOfDay(now);
   }
 
   /** 从题目数组筛出今日到期题（顺序由调用方打乱） */

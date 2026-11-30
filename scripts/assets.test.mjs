@@ -473,12 +473,13 @@ section('接线级回归：openPreview 交给 Blob 的是 build().content 字符
   const savedSetTimeout = globalThis.setTimeout;
   let capturedParts = null;
   let openedUrl = null;
+  let openedWin = null;
   globalThis.Blob = class {
     constructor(parts) { capturedParts = parts; }
   };
   URL.createObjectURL = () => 'blob:preview-contract';
   URL.revokeObjectURL = () => {};
-  window.open = (u) => { openedUrl = u; return { closed: false }; };
+  window.open = (u) => { openedUrl = u; openedWin = { closed: false, opener: {} }; return openedWin; };
   globalThis.setTimeout = () => 0;
 
   let opened = false;
@@ -493,6 +494,7 @@ section('接线级回归：openPreview 交给 Blob 的是 build().content 字符
   }
   ok(opened === true, 'openPreview 返回 true');
   eq(openedUrl, 'blob:preview-contract', 'openPreview 用对象 URL 打开新窗口');
+  ok(!!openedWin && openedWin.opener === null, 'L-20：新窗口的 window.opener 被切断（不能反操作本页）');
   ok(Array.isArray(capturedParts), 'Blob 入参为数组');
   eq(typeof (capturedParts && capturedParts[0]), 'string', 'Blob 第一段是字符串（修复前为 object）');
   ok(capturedParts && capturedParts[0] !== '[object Object]', 'Blob 内容不是 [object Object]');

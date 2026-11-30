@@ -114,9 +114,12 @@
         '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-cancel">取消</button>' +
         '<button class="btn btn-danger" data-action="modal-ok">' + esc(confirmText || '确定') + '</button></div>',
         (modal) => {
-          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { closeModal(); resolve(false); };
-          modal.querySelector('[data-action="modal-ok"]').onclick = () => { closeModal(); resolve(true); };
-        }
+          // 先 settle 再关窗：closeModal 会触发 onClose（resolve(false)），但 promise 已定型，后到者无效
+          modal.querySelector('[data-action="modal-cancel"]').onclick = () => { resolve(false); closeModal(); };
+          modal.querySelector('[data-action="modal-ok"]').onclick = () => { resolve(true); closeModal(); };
+        },
+        // M-07：Esc 关闭也必须 settle，否则 await UI.confirm() 的收尾逻辑永远悬挂
+        () => resolve(false)
       );
     });
   }

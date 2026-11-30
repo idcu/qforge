@@ -23,8 +23,70 @@ import { ORDER } from './test-order.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const WORKFLOW = path.join(ROOT, '.github/workflows/test.yml');
+const WORKFLOWS_DIR = path.join(ROOT, '.github/workflows');
+const WORKFLOW = path.join(WORKFLOWS_DIR, 'test.yml');
 const SELFTEST = process.argv.slice(2).includes('--selftest');
+
+/**
+ * PR 上必须被拦住的门禁脚本（与 package.json 的 verify:fast 口径一致）。
+ * M-15：覆盖按「全部工作流」统计——以前只看 test.yml，把某条门禁挪到
+ * `.github/workflows/release-check.yml`（只在 tag 触发）里，本地会显示绿，
+ * 而 PR 已经不再被它拦住。
+ */
+const REQUIRED_PR_GATES = [
+  ['scripts/docs-check.mjs', '文档数字 / 首屏体积'],
+  ['scripts/check-async-hygiene.mjs', '异步卫生'],
+  ['scripts/check-bundle-size.mjs', '按需包体积'],
+  ['scripts/check-ci-coverage.mjs', 'CI 覆盖自检'],
+  ['scripts/docs-links.mjs', '文档链接与版本读数'],
+  ['scripts/check-modules.mjs', '装配顺序'],
+  ['scripts/check-layers.mjs', '依赖方向'],
+  ['scripts/check-deps.mjs', '真实引用 / 越层 / 环'],
+  ['scripts/check-csp.mjs', 'CSP 三处同步'],
+  ['scripts/check-deletions.mjs', '结构性删除账本'],
+  ['scripts/check-changelog.mjs', '变更档案分卷'],
+  ['scripts/check-ngm.mjs', 'vendor 接线'],
+  ['scripts/test-all.mjs', '全量逻辑层套件'],
+  ['scripts/a11y.test.mjs', '无障碍静态门禁'],
+  ['scripts/e2e-ci.mjs', '浏览器端到端'],
+  ['scripts/bench.mjs', '性能门禁'],
+  ['scripts/check-discipline.mjs', '架构纪律看板']
+];
+
+/** 读取全部工作流：文件名 → 文本（新增/拆分 workflow 也算覆盖面） */
+function readWorkflows(dir) {
+  if (!fs.existsSync(dir)) return {};
+  const out = {};
+  fs.readdirSync(dir).filter((f) => /\.ya?ml$/i.test(f)).sort()
+    .forEach((f) => { out[f] = fs.readFileSync(path.join(dir, f), 'utf8'); });
+  return out;
+}
+
+/** `on:` 块文本（到下一个顶层键为止） */
+function onBlock(text) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^on:/.test(l));
+  if (start < 0) return '';
+  if (!/^on:\s*$/.test(lines[start])) return lines[start];
+  const buf = [lines[start]];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^[A-Za-z_]/.test(lines[i])) break;
+    buf.push(lines[i]);
+  }
+  return buf.join('\n');
+}
+
+/** 是否在 PR / push 上触发：只有这类工作流才会真正拦住合并 */
+function prBlocking(text) {
+  return /\bpull_request\b|\bpush\b/.test(onBlock(text));
+}
+
+/** 某条门禁脚本出现在哪些工作流里 */
+function gateSites(files, script) {
+  const esc = script.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('\\bnode\\s+(?:--expose-gc\\s+)?' + esc + '\\b');
+  return Object.keys(files).filter((f) => re.test(files[f]));
+}
 
 /** 取出某个 job 的步骤行（job 键为 2 空格缩进） */
 function jobLines(text, jobName) {
@@ -38,9 +100,11 @@ function jobLines(text, jobName) {
   return lines.slice(start, end);
 }
 
-/** 返回问题清单（空数组=通过） */
-function inspect(text) {
+/** 返回问题清单（空数组=通过）；files 是「工作流文件名 → 文本」 */
+function inspect(files) {
   const problems = [];
+  const text = files['test.yml'];
+  if (!text) return ['缺少 .github/workflows/test.yml'];
   const lines = jobLines(text, 'logic-tests');
   if (!lines) return ['缺少 logic-tests job'];
 
@@ -105,33 +169,79 @@ function inspect(text) {
   if (missingOnDisk.length) problems.push('ORDER 含不存在的文件：' + missingOnDisk.join('、'));
   if (missingInOrder.length) problems.push('磁盘套件未进 ORDER（CI 不会跑）：' + missingInOrder.join('、'));
 
+  // M-15：门禁覆盖面按**全部**工作流统计，且必须落在 PR/push 触发的工作流里。
+  // 以前只读 test.yml：把门禁挪到只在 tag/release 触发的工作流，本地仍显示绿。
+  REQUIRED_PR_GATES.forEach(([script, why]) => {
+    const sites = gateSites(files, script);
+    if (!sites.length) {
+      problems.push('没有任何工作流运行 ' + script + '（' + why + '）');
+      return;
+    }
+    if (!sites.some((f) => prBlocking(files[f]))) {
+      problems.push(script + ' 只出现在非 PR 触发的工作流（' + sites.join('、')
+        + '），合并时不会被拦住（' + why + '）');
+    }
+  });
+
+  // 单步覆盖只能在 test.yml 维护；其它工作流混入逐套件步骤会把覆盖重新切碎。
+  // a11y.test.mjs 例外：它在 test.yml 里另有独立 job（历史约定），不算切碎。
+  Object.keys(files).filter((f) => f !== 'test.yml').forEach((f) => {
+    const per = files[f].split(/\r?\n/).filter((l) => /run:\s*node scripts\/(?:smoke-test|[A-Za-z0-9_.-]+\.test)\.mjs\b/.test(l)
+      && !/scripts\/a11y\.test\.mjs\b/.test(l));
+    if (per.length) problems.push(f + ' 混入了 ' + per.length + ' 个逐套件步骤（单步覆盖会被切碎）');
+  });
+
   return problems;
 }
 
 if (SELFTEST) {
-  const base = fs.readFileSync(WORKFLOW, 'utf8');
+  const base = readWorkflows(WORKFLOWS_DIR);
+  const t = base['test.yml'] || '';
   const cases = [
     {
       name: '删除 test-all 单步',
-      text: base.replace(/\n\s*- name: [^\n]*\n\s*run: node scripts\/test-all\.mjs\n/, '\n')
+      files: { ...base, 'test.yml': t.replace(/\n\s*- name: [^\n]*\n\s*run: node scripts\/test-all\.mjs\n/, '\n') }
     },
     {
       name: '混入逐套件步骤',
-      text: base.replace(/\s*run: node scripts\/test-all\.mjs\n/,
-        '\n        run: node scripts/test-all.mjs\n      - name: 逐步回归\n        run: node scripts/storage.test.mjs\n')
+      files: {
+        ...base,
+        'test.yml': t.replace(/\s*run: node scripts\/test-all\.mjs\n/,
+          '\n        run: node scripts/test-all.mjs\n      - name: 逐步回归\n        run: node scripts/storage.test.mjs\n')
+      }
     },
     {
       name: '删除 a11y 独立 job',
-      text: base.replace(/^  a11y:[\s\S]*?(?=^  [A-Za-z0-9_.-]+:)/m, '')
+      files: { ...base, 'test.yml': t.replace(/^  a11y:[\s\S]*?(?=^  [A-Za-z0-9_.-]+:)/m, '') }
     },
     {
       name: '删除 e2e 独立 job',
-      text: base.replace(/^  e2e:[\s\S]*?(?=^  [A-Za-z0-9_.-]+:)/m, '')
+      files: { ...base, 'test.yml': t.replace(/^  e2e:[\s\S]*?(?=^  [A-Za-z0-9_.-]+:)/m, '') }
+    },
+    {
+      // M-15 负控：门禁被挪到只在 release 触发的工作流里，PR 已不再被拦住。
+      name: '把 check-deps 挪到仅 release 触发的工作流',
+      files: {
+        ...base,
+        'test.yml': t.replace(/\n\s*- name: [^\n]*\n\s*run: node scripts\/check-deps\.mjs\n/, '\n'),
+        'release-extra.yml': 'name: extra\non:\n  release:\n    types: [published]\njobs:\n  gate:\n'
+          + '    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/check-deps.mjs\n'
+      }
+    },
+    {
+      // M-15 负控：把逐套件步骤塞进另一个工作流，覆盖被切碎。
+      name: '其他工作流混入逐套件步骤',
+      files: {
+        ...base,
+        'extra.yml': 'name: extra\non:\n  pull_request:\njobs:\n  partial:\n    runs-on: ubuntu-latest\n'
+          + '    steps:\n      - run: node scripts/storage.test.mjs\n'
+      }
     }
   ];
   let ok = true;
   cases.forEach((c) => {
-    const hit = inspect(c.text).length > 0;
+    const found = inspect(c.files);
+    const hit = found.length > 0;
     console.log('[selftest] ' + c.name + ' → ' + (hit ? '已拦截' : '未拦截（门禁失效）'));
     if (!hit) ok = false;
   });
@@ -142,12 +252,14 @@ if (!fs.existsSync(WORKFLOW)) {
   console.error('缺少 ' + path.relative(ROOT, WORKFLOW));
   process.exit(1);
 }
-const problems = inspect(fs.readFileSync(WORKFLOW, 'utf8'));
+const WORKFLOWS = readWorkflows(WORKFLOWS_DIR);
+const problems = inspect(WORKFLOWS);
 if (problems.length) {
   problems.forEach((p) => console.error('  ✗ ' + p));
   console.error('CI 覆盖自检失败：' + problems.length + ' 处');
   process.exit(1);
 }
-console.log('CI 覆盖自检通过 ✅：logic-tests 单步运行，ORDER ' + ORDER.length
-  + ' 项（冒烟 1 + 套件 ' + (ORDER.length - 1) + '），性能门禁限 Node24/26 + Asia-Shanghai，'
+console.log('CI 覆盖自检通过 ✅：' + Object.keys(WORKFLOWS).length + ' 个工作流，'
+  + REQUIRED_PR_GATES.length + ' 条门禁均在 PR/push 触发的工作流上；logic-tests 单步运行，ORDER '
+  + ORDER.length + ' 项（冒烟 1 + 套件 ' + (ORDER.length - 1) + '），性能门禁限 Node24/26 + Asia-Shanghai，'
   + 'e2e 独立 job（Ubuntu + Node24 + 超时 + always 取证）');

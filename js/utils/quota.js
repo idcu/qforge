@@ -37,10 +37,27 @@
     return limit === Infinity ? Infinity : Math.max(0, limit - usageBytes());
   }
 
-  /* 分片键与元数据开销：SHARD_SIZE 题一个键，另加 1 个 meta 键；键长按 80 字符估。 */
+  let warnedShardSize = false;
+
+  /**
+   * 真实分片常量：唯一来源 CONFIG.LIMITS.QUESTIONS_SHARD_SIZE，与 local-adapter-shard 的写入口径一致。
+   * 旧实现读的是不存在的 `LIMITS.SHARD_SIZE` 再 `||200`，于是「把分片改小」后估算永远按 200 算。
+   * 常量缺失/非法时才退回 200，并诊断一次（仅估算口径，不改变真实分片大小）。
+   */
+  function shardSize() {
+    const L = QB.CONFIG && QB.CONFIG.LIMITS;
+    const n = Number(L && L.QUESTIONS_SHARD_SIZE);
+    if (Number.isFinite(n) && n > 0) return n;
+    if (!warnedShardSize && typeof console !== 'undefined' && console.warn) {
+      warnedShardSize = true;
+      console.warn('[quota] CONFIG.LIMITS.QUESTIONS_SHARD_SIZE 缺失或非法，分片开销按 200 估算（仅估算口径，不影响真实写入）');
+    }
+    return 200;
+  }
+
+  /* 分片键与元数据开销：QUESTIONS_SHARD_SIZE 题一个键，另加 1 个 meta 键；键长按 80 字符估。 */
   function shardOverheadBytes(count) {
-    const shardSize = (QB.CONFIG && QB.CONFIG.LIMITS && QB.CONFIG.LIMITS.SHARD_SIZE) || 200;
-    return (Math.ceil((count || 0) / shardSize) + 1) * 80 * 2;
+    return (Math.ceil((count || 0) / shardSize()) + 1) * 80 * 2;
   }
 
   /** 估算导入 N 题需要多少字节（题目 JSON 长度 × 2 + 分片键开销） */

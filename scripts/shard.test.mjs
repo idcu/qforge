@@ -171,6 +171,49 @@ section('单题删除：只重写所在分片；空分片回收');
   ok(!QB.Storage.keys().includes(K.questionShard(bank.id, 1)), '空分片键已回收');
 }
 
+section('P1-04 单题删除的读放大：只回读目标分片，不整库反序列化（M-04）');
+{
+  QB.Storage.clearAll();
+  bank = await QB.DB.banks.create({ name: '读放大库' });
+  const qs = [];
+  for (let i = 0; i < SHARD * 10; i++) qs.push(mkQ(i));
+  await QB.DB.questions.insertMany(bank.id, qs, { dedupe: false });
+  eq(QB.Storage.get(K.questionsMeta(bank.id)).sizes.length, 10, '建 10 个分片（' + SHARD * 10 + ' 题）');
+
+  const victim = (await QB.DB.questions.list(bank.id, { offset: SHARD + 5, limit: 1 })).items[0];
+  const origRead = QB.Storage.readBackScoped;
+  const readKeys = [];
+  QB.Storage.readBackScoped = function (k, b, d) { readKeys.push(k); return origRead.call(QB.Storage, k, b, d); };
+  let removedRet = null;
+  try { removedRet = await QB.DB.questions.remove(victim.id); } finally { QB.Storage.readBackScoped = origRead; }
+  ok(!!removedRet && removedRet.id === victim.id, '删除返回被删题目');
+  const shardReads = readKeys.filter((k) => k.indexOf('questions:' + bank.id + ':') === 0 && !k.endsWith(':meta'));
+  const distinct = [...new Set(shardReads)];
+  eq(distinct.length, 2, '只读 2 个分片：分片 0（定位扫描）+ 分片 1（命中/回读）（实测 ' + distinct.length + ' 个）');
+  ok(distinct.indexOf(K.questionShard(bank.id, 2)) < 0, '未触碰目标之后的分片（修复前会整库 10 片全读）');
+  ok(shardReads.length <= 5, '分片级读 ≤ 5 次（修复前 ≥ 12 次，实测 ' + shardReads.length + '）');
+  const meta1 = QB.Storage.get(K.questionsMeta(bank.id));
+  eq(meta1.count, SHARD * 10 - 1, '总数 -1');
+  eq(meta1.sizes[1], SHARD - 1, '目标分片长度 -1');
+  eq(meta1.sizes[9], SHARD, '其他分片长度不变');
+  ok(!(await QB.DB.questions.get(victim.id)), '目标题目已删');
+  eq((await QB.DB.questions.list(bank.id, { offset: SHARD * 9, limit: 1 })).items[0].id, 'q-' + (SHARD * 9 + 1), '尾分片首题前移 1 位（前序删 1 题），内容未受影响');
+
+  // 尾分片被删空：只收缩清单 + 回收分片键，不再整库重写
+  QB.Storage.clearAll();
+  bank = await QB.DB.banks.create({ name: '尾片回收库' });
+  for (let i = 0; i < SHARD + 1; i++) await QB.DB.questions.create(bank.id, mkQ(i));
+  eq(QB.Storage.get(K.questionsMeta(bank.id)).sizes.length, 2, '两片（' + SHARD + '+1）');
+  const writes = await capturedWrites(() => QB.DB.questions.remove('q-' + SHARD));
+  const meta2 = QB.Storage.get(K.questionsMeta(bank.id));
+  eq(meta2.sizes.length, 1, '尾片清空后清单收缩为 1 片');
+  eq(meta2.count, SHARD, '总数 = ' + SHARD);
+  ok(!QB.Storage.keys().includes(K.questionShard(bank.id, 1)), '尾片键已回收');
+  eq(writes.filter((k) => k.indexOf('questions:' + bank.id + ':') === 0 && !k.endsWith(':meta')).length, 0,
+    '不再整库重写分片（写 0 个分片键）');
+  eq((await QB.DB.questions.list(bank.id, {})).items.length, SHARD, '余题仍可读');
+}
+
 section('removeMany：跨分片剔除并同步清单');
 {
   QB.Storage.clearAll();
