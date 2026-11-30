@@ -37,8 +37,9 @@ node --expose-gc scripts/bench.mjs --scale=50000   # 可选规模测量（LocalS
 > Node 版本跳过的门禁，新增其它版本/平台跳过项时必须在本段逐条列出，禁止静默绿。
 
 > **待办（P0-08 第 3 条，2026-11-30；同日补采集入口）**：首屏口径已在 P0-03a 固化（文本 CRLF→LF 归一、读数行随带
-> Node/zlib 版本、基线 `firstScreen` 与 raw 纳入比对），但**跨 Node 版本（24 vs 26）的首屏对照仍未取到**：
-> 本机只有 Node 26，**不写伪造读数**。
+> Node/zlib 版本、基线 `firstScreen` 与 raw 纳入比对），**跨 Node 版本（24 vs 26）的首屏对照已于 2026-11-30
+> 由 CI 实跑取到**：两格均为 345.1 KB gzip / 918.2 KB raw，差异 0.0 KB，基线未动；两行原文与 job 号见
+> [BENCH-DATA.md](BENCH-DATA.md) D-19。本机只有 Node 26，本轮未写任何本地伪读数。
 > **采集入口（只打印、不判定）**：`node scripts/docs-check.mjs --print-first-screen` 只测量并打印一行
 > `FIRST_SCREEN node=… zlib=… files=… scripts=… gzipKB=… rawKB=…` 后 exit 0——不比对基线、不读套件、不跑 bench，
 > **不构成判据**，不改变任何门禁的红绿。CI 已在 `logic-tests` 矩阵的 `24` 与 `26` 两格（`Asia/Shanghai`）各加一步跑它。
@@ -46,7 +47,8 @@ node --expose-gc scripts/bench.mjs --scale=50000   # 可选规模测量（LocalS
 > 「首屏读数（…，只打印）」→ 抄下 `FIRST_SCREEN` 那一行（含 node / zlib 版本）。**看的就是这一行**，其它步骤输出不用管。
 > **取了之后**：两组读数写进 [BENCH-DATA.md](BENCH-DATA.md) 的新 D 条目；若两版在 0.1 KB 显示精度内一致，直接标注
 > "24 vs 26 一致"；若不同，先判断是 zlib 版本差异还是内容差异——**刷新基线必须单独授权**，不得顺手 `--write`。
-> 本机现状（只有 Node 26）：**待 CI 实跑取值**；当前 Node 26 实测见 `docs/CURRENT-STATE.md` §1。
+> **现状（2026-11-30）**：已取到——CI run `46417049940` 的 24 / 26 两格读数一致（差异 0.0 KB），基线未刷新；
+> 本机 Node 26 实测见 `docs/CURRENT-STATE.md` §1。若日后 Node 升级再次出现差异，按上面的步骤重取，仍不得顺手 `--write`。
 
 > **50k 规模操作（可复跑，不是门禁）**：`node scripts/coldstart-breakdown.mjs --target=http --sizes=50000 --rounds=1`
 > 在真实浏览器里按真实链路跑「CSV 导入（解析 + 落库）→ 1000 题逐题评分 → 全量导出 JSON/CSV/XLSX → 配额估算」；

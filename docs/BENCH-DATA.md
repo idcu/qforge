@@ -247,3 +247,15 @@
 - **体积闸门实测**：`CONFIG.LIMITS.IMPORT_MAX_BYTES` 是 **16 MiB**（8 MiB 只约束 URL 导入）。10,088,981 B 的 CSV 用真实 `File` 走 `runImport` 被接受并解析出 50 000 题；同一内容用文本快照（粘贴路径）不判体积（`declaredBytes` 对快照返回 -1）。
 - **判读**：本机 Chromium 系真机上 50k 题导入 ≈1.7–2.0 s、启动 ≈0.45–0.64 s、单题评分 P50 0.8 ms / P95 1.6 ms、全量导出 JSON ≈0.78 s / CSV 0.07 s / XLSX 0.62 s（65.7 MB）。
 - **不设门禁、不承诺的理由**：单机单浏览器、每项 3 跑，无跨机器重复性；Safari / Firefox **未测**（本机未安装；CI 的 e2e 腿只在 Ubuntu + Chrome 跑冒烟，不跑 50k）。大库导出 XLSX 时页面 JS heap 末态读到 178–503 MB（`performance.memory`，含 65.7 MB 导出缓冲），低内存设备未验证——只作为风险记录，不写成阈值。
+
+### D-19. 跨 Node 版本首屏对照：24 vs 26（2026-11-30，CI 实跑取值）
+
+- **来源**：GitHub Actions run `46417049940`（工作流 `test`，推送 `8d6a5e5`）。取数步骤是 `logic-tests` 矩阵里的「首屏读数（…，只打印）」，命令 `node scripts/docs-check.mjs --print-first-screen`（只读打印、不比对、不判定）。
+- **两行原文**（job 日志原样抄录，未做任何换算）：
+  - `logic-tests (24, Asia/Shanghai)`（job `141842288360`）：
+    `FIRST_SCREEN node=v24.22.3 zlib=1.3.2.1-motley-285e94b files=95 scripts=87 gzipKB=345.1 rawKB=918.2`
+  - `logic-tests (26, Asia/Shanghai)`（job `141842288199`）：
+    `FIRST_SCREEN node=v26.13.1 zlib=1.3.2.1-motley-456ae73 files=95 scripts=87 gzipKB=345.1 rawKB=918.2`
+- **对照结论**：gzip 345.1 = 345.1、raw 918.2 = 918.2，文件 / 脚本数 95 / 87 也一致 → **两版差异 0.0 KB（在 0.1 KB 显示精度内）**。zlib 构建号不同（`285e94b` 对 `456ae73`），但输出字节未变。**基线不需要改动，本轮没有执行 `--write`。**
+- **同 run 的其它事实（如实记录）**：两个目标 job 均 `success`；run 整体 `failure`，原因是 `logic-tests (20, UTC)` 与 `(20, Asia/Shanghai)` 的「全量逻辑层测试」失败（存量：`6669c86` 的 run `45365896273` 同一处）。该失败已在同日定性并修复——根因是 `scripts/fsrs-opt.test.mjs:645` 在 Node 20 没有 `globalThis.navigator` 时把 `undefined` 当属性描述符传给 `defineProperty`，修复提交 `ee3e79c` 只改恢复分支；随后 run `46420543272` 全部 job `success`，Node 20 两格转绿，FSRS 套件在 CI 里 130/130 通过。
+- **本机对照**：本地 Node 26.13.0 读数同为 345.1 / 918.2（见 `docs/CURRENT-STATE.md` §1），与 CI 的 26.13.1 一致。
