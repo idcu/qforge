@@ -34,6 +34,9 @@ QB.LocalAdapter | QB.ApiAdapter   实现（DATA_BACKEND='local' 默认 / 'api'�
 - **`QB.DB` 是唯一允许被领域模块使用的数据入口**；`QB.Storage` 只给启动/迁移/适配器/渲染缓存用。
 - 后端切换由 `js/config.js` 的覆盖开关决定（仅 dev origin 生效），UI 无感知。
 - 双后端语义必须对等：任何在 `local-adapter` 里做的合并/去重/幂等，`api-adapter` 也要有等价测试（见 [API-CONTRACT.md](API-CONTRACT.md)）。
+- **api 模式定位（2026-11-30 决策）**：仅支持自托管小库（**≤10k 题**，约 ≤50 分片）；大库会退化为数百次串行请求且 ETag 缓存无上限（L-25），
+  不承诺多设备同步性能。**当前未施加运行时限制——这是已知限制说明，不是拦截**（不校验题库规模、不拒绝写入）。
+  客户端出站字段不设白名单（L-27），契约要求服务端忽略未知字段；相关口径见 [决策备忘](DECISION-BACKEND-TIER1.md)。
 
 ## 2. 键布局总表（`QB.KEYS`）
 

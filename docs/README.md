@@ -75,6 +75,7 @@
 | [BACKLOG](BACKLOG.md) | 待办与已知取舍（不是承诺） |
 | [COMPETITORS](COMPETITORS.md) | 2026-11-30 竞品全维度对比：8 个产品 / 9 个维度 / 优势与差距 / 来源 |
 | [BACKEND-PLAN](BACKEND-PLAN.md) | P3-02 立项草案：API 契约要点、威胁模型、迁移与兼容口径、准入条件（**未实施**，不改门禁） |
+| [DECISION-BACKEND-TIER1](DECISION-BACKEND-TIER1.md) | 待拍板决策备忘：后端是否升为一等场景（一页纸：要决定什么、做/不做成本、推荐与信号） |
 
 ## 3. 历史记录（保留原文，不作为当前约定）
 
