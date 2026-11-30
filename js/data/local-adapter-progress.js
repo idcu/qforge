@@ -49,6 +49,24 @@
     return Array.from(byKey.values());
   }
 
+  /**
+   * 历史整值键的并发安全提交（L-26）：写前重读最新快照（getFresh 绕过本标签旧缓存），
+   * 写后回读校验；若被其他标签的整值写覆盖，就用最新值重放本次变更（最多 3 次）。
+   * 不改 schema、不改键布局、不引入 Web Locks；apply(list) 返回 { list, result, skip? }。
+   */
+  const HISTORY_WRITE_ATTEMPTS = 3;
+  function commitHistory(apply, done) {
+    let result = null;
+    for (let i = 0; i < HISTORY_WRITE_ATTEMPTS; i++) {
+      const next = apply(Storage.getFresh(K.history, []).slice());
+      result = next.result;
+      if (next.skip) return result;
+      Storage.setSync(K.history, next.list.slice(0, (QB.CONFIG.LIMITS && QB.CONFIG.LIMITS.HISTORY_MAX) || 500));
+      if (done(Storage.getFresh(K.history, []))) return result;
+    }
+    return result;
+  }
+
   const progress = {
     // 错题本（键用 contentHash，跨导入稳定）
     async wrongList(bankId) {
@@ -103,36 +121,40 @@
       return (bankId ? all.filter((h) => h.bankId === bankId) : all).slice();
     },
     async historyAdd(record) {
-      const all = Storage.get(K.history, []).slice();
       // #5 第二层幂等：同一场会话（sessionId 相同）只保留一条历史。
       // 客户端 engine.historyId 已覆盖常规重载路径；这里兜底「标记落盘失败但历史已写」的重复提交。
       if (record && record.sessionId) {
-        const dup = all.find((h) => h && h.sessionId === record.sessionId);
+        const dup = Storage.getFresh(K.history, []).find((h) => h && h.sessionId === record.sessionId);
         if (dup) return dup;
       }
       const item = Object.assign({ id: QB.uid('h'), createdAt: Core.now() }, record);
-      all.unshift(item);
-      Storage.setSync(K.history, all.slice(0, (QB.CONFIG.LIMITS && QB.CONFIG.LIMITS.HISTORY_MAX) || 500)); // FIFO 上限见 config.LIMITS
-      return item; // 与 api-adapter 同形：返回新增记录（契约见 contract.test）
+      return commitHistory((all) => {
+        if (!all.some((h) => h && h.id === item.id)) all.unshift(item);
+        return { list: all, result: item };
+      }, (back) => back.some((h) => h && h.id === item.id)); // 与 api-adapter 同形：返回新增记录（契约见 contract.test）
     },
     /** 局部更新一次作答记录（交卷后自评回写成绩）；id/createdAt 不可被 patch 覆盖 */
     async historyUpdate(id, patch) {
-      const all = Storage.get(K.history, []);
-      const idx = all.findIndex((h) => h.id === id);
-      if (idx < 0) return null;
-      const prev = all[idx];
-      const item = Object.assign({}, prev, patch || {}, { id: prev.id, createdAt: prev.createdAt });
-      all[idx] = item;
-      Storage.setSync(K.history, all);
-      return item;
+      let item = null;
+      return commitHistory((all) => {
+        const idx = all.findIndex((h) => h.id === id);
+        if (idx < 0) return { list: all, result: null, skip: true };
+        const prev = all[idx];
+        item = Object.assign({}, prev, patch || {}, { id: prev.id, createdAt: prev.createdAt });
+        all[idx] = item;
+        return { list: all, result: item };
+      }, (back) => {
+        const saved = back.find((h) => h && h.id === id);
+        return !!saved && !!item && JSON.stringify(saved) === JSON.stringify(item);
+      });
     },
     async historyRemove(id) {
-      const all = Storage.get(K.history, []).filter((h) => h.id !== id);
-      Storage.set(K.history, all);
+      return commitHistory((all) => ({ list: all.filter((h) => h.id !== id), result: null }),
+        (back) => !back.some((h) => h && h.id === id));
     },
     async historyClear(bankId) {
-      const all = bankId ? Storage.get(K.history, []).filter((h) => h.bankId !== bankId) : [];
-      Storage.set(K.history, all);
+      return commitHistory((all) => ({ list: bankId ? all.filter((h) => h.bankId !== bankId) : [], result: null }),
+        (back) => (bankId ? !back.some((h) => h && h.bankId === bankId) : back.length === 0));
     },
 
     // 答题进度会话

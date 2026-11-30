@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-11-30T13:36:51.443Z",
+  "generatedAt": "2026-11-30T14:11:41.959Z",
   "runItems": 43,
   "suiteFiles": 42,
-  "totalAssertions": 7017,
+  "totalAssertions": 7022,
   "gateCount": 64,
   "counts": {
     "smoke-test.mjs": 784,
@@ -42,7 +42,7 @@
     "source.test.mjs": 63,
     "srs.test.mjs": 109,
     "static-server.test.mjs": 29,
-    "storage.test.mjs": 175,
+    "storage.test.mjs": 180,
     "sw-runtime.test.mjs": 57,
     "sync-dav.test.mjs": 90,
     "ui-port.test.mjs": 48,
@@ -52,8 +52,8 @@
   "firstScreen": {
     "scripts": 87,
     "files": 95,
-    "rawKB": "920.2",
-    "gzipKB": "345.9",
+    "rawKB": "921.4",
+    "gzipKB": "346.3",
     "measure": {
       "newline": "lf",
       "gzipLevel": 9,

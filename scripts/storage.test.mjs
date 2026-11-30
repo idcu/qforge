@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Storage 可靠性单元测试（Node）
  * 覆盖：setSync 同步落盘与失败上抛（不假成功）、onError、失败后重试、
  * forceSync、跨标签 storage 事件缓存同步、remove 同步生效；
@@ -878,6 +878,33 @@ section('P1-13 原文解析失败：可诊断信号而非「键不存在」（M-
   eq(seen.length, 2, '键不存在不报解析失败');
   off();
   S.clearAll();
+}
+
+section('L-26 历史记录跨标签并发写：写前重读，后写不覆盖先写');
+{
+  // 双标签：两个独立 harness 共享同一底层 localStorage；两边都先读过历史（缓存建立后不再自动更新）
+  const raw = new Map();
+  const A = await createHarness(path.resolve(__dirname, '..'), { raw });
+  const B = await createHarness(path.resolve(__dirname, '..'), { raw });
+  A.QB.DB.init(); B.QB.DB.init();
+  // 先落一条历史并让两个标签都读到它（缓存里各自持有一份旧快照，模拟「打开页面后对方才写入」）
+  await A.QB.DB.progress.historyAdd({ bankId: 'b1', sessionId: 'sess-seed', score: 70, createdAt: 0 });
+  await A.QB.DB.progress.historyList();
+  await B.QB.DB.progress.historyList();
+  const ra = await A.QB.DB.progress.historyAdd({ bankId: 'b1', sessionId: 'sess-A', score: 80, createdAt: 1 });
+  const rb = await B.QB.DB.progress.historyAdd({ bankId: 'b1', sessionId: 'sess-B', score: 90, createdAt: 2 });
+  A.QB.Storage.forceSync(); B.QB.Storage.forceSync();
+  const disk = JSON.parse(raw.get('qb:' + A.QB.KEYS.history));
+  ok(disk.some((h) => h.id === ra.id), '先写标签的历史未被后写覆盖（A 的记录仍在）');
+  ok(disk.some((h) => h.id === rb.id), '后写标签的历史也在（B 的记录落盘）');
+  eq(disk.length, 3, '整值键最终含三条（种子 + 两次并发写入）');
+  // 更新也不丢对方的记录：A 改自己那条，B 侧已写入的记录必须保留
+  await A.QB.DB.progress.historyUpdate(ra.id, { score: 85 });
+  A.QB.Storage.forceSync();
+  const disk2 = JSON.parse(raw.get('qb:' + A.QB.KEYS.history));
+  eq(disk2.length, 3, '更新不覆盖另一标签同时写入的记录');
+  eq(disk2.find((h) => h.id === ra.id).score, 85, '更新后的分数已落盘');
+  A.QB.Storage.clearAll(); B.QB.Storage.clearAll();
 }
 
 console.log('\n================ 汇总 ================');

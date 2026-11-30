@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 验收：分阶段水合（Phase 0 批次2）下的备份完整性 + 未水合库读取语义 + 调用点静态护栏
  *
  * 目的（对应 P1 红例）：
@@ -236,12 +236,16 @@ async function main() {
   // 2026-11-14 readMap 去重键展开：原 per-hash 循环的 `getScopedFresh` 直读（1 处调用点）
   // 改为一次 `Storage.reviewStatesScoped(bankId)` 快照（作用域/水合前置在快照入口内同口径校验）：
   // local-adapter-review 16 → 15、合计 97 → 96。读取范围反而更严（未水合库仍抛 NotHydratedError），不是放宽。
+  // 2026-11-30 L-26 历史整值键并发安全：historyAdd/Update/Remove/Clear 的整值读写收敛到
+  // `commitHistory`（写前 getFresh、写后回读校验），progress 11 → 10、合计 → 96。
+  // 归类：历史是全局键（无题库作用域），调用点仍在该仓储被 ensureAll 之后执行，读取范围不变；
+  // 净调用点减少 1，不是放宽。
   const EXPECTED_SITES = {
     'js/app.js': 2,
     'js/data/db.js': 1,
     'js/data/local-adapter-banks.js': 1,
     'js/data/local-adapter-cascade.js': 3,
-    'js/data/local-adapter-progress.js': 11,
+    'js/data/local-adapter-progress.js': 10,
     'js/data/local-adapter-review.js': 15,
     'js/data/local-adapter-revlog.js': 10,
     // H-01：分片写路径的「写前重读/写后回读」由 getScopedFresh 改为真读盘的
@@ -263,7 +267,7 @@ async function main() {
     'js/utils/hash-remap.js': 1
   };
   A.deepEq(scan.perFile, EXPECTED_SITES, '调用点逐文件计数与冻结清单一致（新增点必须先归类并前置 ensure）');
-  A.eq(scan.total, 97, '可执行调用点合计 97（去注释/字符串；逐文件：' + prettyMap(scan.perFile) + '）');
+  A.eq(scan.total, 96, '可执行调用点合计 96（去注释/字符串；逐文件：' + prettyMap(scan.perFile) + '）');
 
   // ---------- C 步骤2：A 段（全量跨库）20 处前置静态护栏 ----------
   A.section('C 步骤2：A 段跨库读取前置（20 处逐处核对）');
