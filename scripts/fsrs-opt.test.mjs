@@ -642,7 +642,10 @@ section('#9b 跨标签权重写互斥（Web Locks）：读改写整体在锁内'
     await O.saveWeights(w, { tag: 'A' }, 'bankA');
     await O.resetWeights('bankA');
   } finally {
-    Object.defineProperty(globalThis, 'navigator', navDesc);
+    // Node 20 没有 globalThis.navigator（Node 21+ 才提供），此时 navDesc 是 undefined，
+    // 直接交给 defineProperty 会抛 TypeError 并把整个套件打断；没有原描述符就删掉本用例注入的值。
+    if (navDesc) Object.defineProperty(globalThis, 'navigator', navDesc);
+    else delete globalThis.navigator;
     QB.DB.weights.read = origRead;
     QB.DB.weights.write = origWrite;
     QB.DB.weights.remove = origRemove;
