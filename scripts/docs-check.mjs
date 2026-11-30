@@ -102,6 +102,20 @@ function firstScreenProblems(base, live) {
   return out;
 }
 
+/** 首屏基线「只减不增」（2026-11-30 体积纪律 C）：--write 允许降低或持平，但不许静默抬高。
+ *  这不是新门禁——正常红绿仍由 firstScreenProblems 的「文档=基线=实测」决定；
+ *  这里只守写入动作，确因修复净增时必须显式加 --allow-first-screen-raise 并写清增量来源。 */
+function firstScreenRaiseProblem(prev, next) {
+  const p = prev && prev.firstScreen;
+  if (!p) return null;
+  const gzUp = Number(next.gzipKB) > Number(p.gzipKB);
+  const rawUp = Number(next.rawKB) > Number(p.rawKB);
+  if (!gzUp && !rawUp) return null;
+  return '首屏只减不增：基线 ' + p.gzipKB + ' KB gzip / ' + p.rawKB + ' KB raw → 实测 '
+    + next.gzipKB + ' / ' + next.rawKB + ' KB。确因修复净增时加 --allow-first-screen-raise 重跑，'
+    + '并按 docs/BENCH.md §3.2-3 记录增量来源';
+}
+
 /* ---------- 2b. 只读打印模式（P0-08 第 3 条：跨 Node 版本首屏对照） ----------
  * CI 的每个 Node 版本各跑一次 `--print-first-screen`，就得到该版本本机的首屏读数；
  * 它不比对基线、不读套件、不跑 bench，**不构成判据**，也不改变任何门禁的红绿。
@@ -474,6 +488,24 @@ if (SELFTEST) {
       ).length > 0
     },
     {
+      // 体积纪律 C：--write 不得静默抬高首屏基线
+      name: '首屏基线只减不增：抬高必须拒写',
+      hit: () => !!firstScreenRaiseProblem(
+        { firstScreen: { gzipKB: '345.0', rawKB: '918.0' } },
+        { gzipKB: '345.1', rawKB: '918.2' }
+      )
+    },
+    {
+      name: '首屏基线只减不增：持平与降低都允许',
+      hit: () => firstScreenRaiseProblem(
+        { firstScreen: { gzipKB: '345.1', rawKB: '918.2' } },
+        { gzipKB: '345.1', rawKB: '918.2' }
+      ) === null && firstScreenRaiseProblem(
+        { firstScreen: { gzipKB: '345.1', rawKB: '918.2' } },
+        { gzipKB: '344.9', rawKB: '917.0' }
+      ) === null
+    },
+    {
       // P0-03a 负控 ③：三值并存（文档 331.0 / 实测 331.0 / 基线 330.7）必须指出基线不一致
       name: '三值并存（文档=实测≠基线）必须指出基线不一致',
       hit: () => {
@@ -573,6 +605,14 @@ if (MODE !== 'write' && fs.existsSync(BASELINE)) {
 }
 
 if (MODE === 'write') {
+  const prevBase = fs.existsSync(BASELINE) ? JSON.parse(fs.readFileSync(BASELINE, 'utf8')) : null;
+  if (!ARGS.has('--allow-first-screen-raise')) {
+    const raise = firstScreenRaiseProblem(prevBase, firstScreen);
+    if (raise) {
+      console.error('基线未写入：' + raise);
+      process.exit(1);
+    }
+  }
   const payload = {
     generatedAt: new Date().toISOString(),
     runItems: runOrder.length,

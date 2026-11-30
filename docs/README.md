@@ -74,6 +74,7 @@
 | [user-guide](user-guide.md) | 面向最终用户的多题库/模式/快捷键/导入导出 |
 | [BACKLOG](BACKLOG.md) | 待办与已知取舍（不是承诺） |
 | [COMPETITORS](COMPETITORS.md) | 2026-11-30 竞品全维度对比：8 个产品 / 9 个维度 / 优势与差距 / 来源 |
+| [BACKEND-PLAN](BACKEND-PLAN.md) | P3-02 立项草案：API 契约要点、威胁模型、迁移与兼容口径、准入条件（**未实施**，不改门禁） |
 
 ## 3. 历史记录（保留原文，不作为当前约定）
 
