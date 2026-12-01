@@ -160,3 +160,48 @@ test('cjs entry loads and round trips', async () => {
   const buf = X.build([['a', 'b'], ['1', '2']]);
   assert.deepEqual(await X.readRows(buf), [['a', 'b'], ['1', '2']]);
 });
+
+/** 单行工作表 XML（列引用可控，用于构造 r="XFD1" 这类远列单元格） */
+function oneRowSheet(cells) {
+  return XML_HEAD + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + '<sheetData><row r="1">' + cells + '</row></sheetData></worksheet>';
+}
+
+test('maxCols is judged by column index, so r="XFD1" no longer inflates rows to 16k cells', () => {
+  const X = createXlsxReader({ Zip, XmlLite });
+  /* 有值的远列单元格 → 明确报「列号超过上限」并给出单元格引用（旧实现静默把行撑成 16384 项） */
+  assert.throws(
+    () => X.parseSheetRows(oneRowSheet('<c r="A1" t="inlineStr"><is><t>题</t></is></c>'
+      + '<c r="XFD1" t="inlineStr"><is><t>远</t></is></c>'), []),
+    /列号超过上限 1000 列（单元格 XFD1）/
+  );
+  /* 空远列单元格（只有格式、无值）→ 跳过，不报错也不撑宽行 */
+  const rows = X.parseSheetRows(oneRowSheet('<c r="A1" t="inlineStr"><is><t>题</t></is></c><c r="XFD1"/>'), []);
+  assert.deepEqual(rows, [['题']]);
+});
+
+test('vendor classic script (src/vendor/xlsx.js) applies the same column-index limit', async () => {
+  globalThis.Zip = Zip;
+  globalThis.XmlLite = XmlLite;
+  require('../src/vendor/xlsx.js');
+  const Xlsx = globalThis.Xlsx;
+  assert.equal(typeof Xlsx.readRows, 'function');
+  const bad = Zip.build([{ name: 'xl/worksheets/sheet1.xml', text: oneRowSheet('<c r="XFD1" t="inlineStr"><is><t>远</t></is></c>') }]);
+  await assert.rejects(() => Xlsx.readRows(bad), /列号超过上限/);
+  const ok = Zip.build([{ name: 'xl/worksheets/sheet1.xml', text: oneRowSheet('<c r="A1" t="inlineStr"><is><t>题</t></is></c><c r="XFD1"/>') }]);
+  assert.deepEqual(await Xlsx.readRows(ok), [['题']]);
+});
+
+test('vendor write-only script (src/vendor/xlsx-write.js) builds zips the reader round trips', async () => {
+  globalThis.Zip = Zip;
+  globalThis.XmlLite = XmlLite;
+  require('../src/vendor/xlsx-write.js');
+  const W = globalThis.Xlsx;
+  /* 导出面只有写侧两个成员（不要与 xlsx.js 同时加载：两者都挂 global.Xlsx） */
+  assert.deepEqual(Object.keys(W).sort(), ['build', 'colLetter']);
+  assert.equal(W.colLetter(0), 'A');
+  assert.equal(W.colLetter(27), 'AB');
+  const buf = W.build([['姓名', '工时'], ['张三', 8]], '题库');
+  const X = createXlsxReader({ Zip, XmlLite });
+  assert.deepEqual(await X.readRows(buf), [['姓名', '工时'], ['张三', '8']]);
+});

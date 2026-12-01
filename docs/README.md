@@ -90,7 +90,7 @@
 
 **ui-split 判据的 supersede 说明**（不改原文，在此标注）：
 - `specs/ui-split/spec.md` §4 的「每批首屏 gzip 增量 ≤ 0.5 KB，超出即停」已被 §8 的「全部拆完累计 ≤ 3 KB」预算取代。§4 与 §8 是两套判据，**以 §8 为准**；B1 实测 +1.0 KB、B2 实测 +3.0 KB，按 §8 判定通过。
-- §1 写的「69 个 core 脚本」「at=55」是拆分前快照；当前事实是 **87 个首屏脚本**（B1 dialogs、B2 views 已落位，core 不再单独拆），以 [modules.md](modules.md) 为准。
+- §1 写的「69 个 core 脚本」「at=55」是拆分前快照；当前事实是 **90 个首屏脚本**（B1 dialogs、B2 views 已落位，core 不再单独拆），以 [modules.md](modules.md) 为准。
 - 该 spec 的状态行「方案定稿，开始第一批」未回写为完成态；完成事实见 §8 实施记录。
 
 ### 3.2 变更档案

@@ -15,6 +15,13 @@ const buf = X.build([['姓名', '工时'], ['张三', 8]], '工资');
 入口：`src/index.mjs`（ESM）/ `src/index.cjs`（CommonJS，同一份 `src/core.js`）。
 经典脚本版 `src/vendor/xlsx.js`（挂 `globalThis.Xlsx`）保留 plotpin 的业务表头过滤行为。
 
+写侧专用经典脚本 `src/vendor/xlsx-write.js`（同样挂 `globalThis.Xlsx`，导出面只有 `{ build, colLetter }`）：
+懒加载里只需要生成 `.xlsx`、不需要读时才用它。
+
+- **不要与 `xlsx.js` 同时加载**：两者都挂 `global.Xlsx`，后加载者整体覆盖先加载者（`xlsx-write.js` 会带走 `readRows`）。
+- 它和 `xlsx.js` 的写侧是同一份实现（`xmlEscape` / `xlsxColLetter` / `xlsxSheetXml` / `buildXlsx` 逐字一致），
+  改一处必须同步另一处；`test/xlsx-read.test.mjs` 用写侧产出 zip、再由读侧读回来，盯住往返一致。
+
 0.2.0 新增读取选项（工厂或单次调用均可传）：
 
 - `sheetFilter(rows, sheetPath)`：只合并返回 true 的工作表；全部被过滤时回退第一张表（plotpin 语义）。
@@ -39,6 +46,13 @@ const buf = X.build([['姓名', '工时'], ['张三', 8]], '工资');
   的返回数组上挂非枚举 `skippedSheets` 计数；所有工作表都超限时仍抛错。
 - 不传该选项时仍按原行为抛 `表格行数超过上限`，不静默丢数据。
 - 兄弟依赖 `zip` 对齐到 v0.2.1（流式解压上限），`xml-lite` 对齐到 v0.2.1。
+
+0.3.3 修列上限判定，并补写侧专用经典脚本入口：
+
+- `maxCols` 改为按**列号**判定（原 L-36）：只看 `<c>` 个数时，单个 `r="XFD1"` 会把行撑成 16384 项空串；
+  现在有值的超列单元格报 `表格列号超过上限 ... 列（单元格 XFD1）`，只有格式、无值的空单元格跳过不算越界。
+- 新增 `src/vendor/xlsx-write.js`：只导出 `build` / `colLetter` 的经典脚本入口（约 3.4 KB），
+  供只做导出、不读的消费方按需加载；`src/vendor/xlsx.js` 仍是读写完整的版本，行为不变。
 
 为什么是工厂而不是直接 import 依赖：ngm 的 vendor 目录是
 `ngm.vendor/<host>/<org>/<repo>/<subPath>`，没有按模块名的 Node 解析；

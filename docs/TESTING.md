@@ -9,7 +9,7 @@
 
 单套件 `node scripts/<suite>.test.mjs`（末尾打印「通过: N」，退出码非 0 即失败）；全量用 `node scripts/test-all.mjs`（固定顺序、单进程汇总、逐套件与基线对账，判据见 §2）；提交前 `npm run verify:fast`，完整验收 `npm run verify`（含首屏体积与 bench 门禁）；`test-all --selftest` 用注入套件证明「空跑」与「失败」都会被拦下。
 
-**装配顺序也是一条判据**：没有打包器，`index.html` 里 87 个首屏 `<script>` 的顺序就是依赖图（`js/**` 共 109 个手写文件，其中 28 个由 `js/modules/loader.js` 按需注入）。`node scripts/check-modules.mjs` 核对九件事（事实源 `contracts/modules.json`）：清单合法、`index.html` 与 core 逐条相等、`requires` 是前置依赖 DAG、按需包合法、`keeps` 导出在源码确有赋值、入口 `js/app.js` 最后且 `js/config.js` 最先、`js/**` 每个脚本都被引用（`js/workers/*` 例外）、每个 src 真实存在、tier 不得向上（越级须登记 `allowUpward` 与到期日）。`--selftest` 用 9 个负例证明这九类违约都会红——顺序错只在首次用到时 `undefined`。
+**装配顺序也是一条判据**：没有打包器，`index.html` 里 90 个首屏 `<script>` 的顺序就是依赖图（`js/**` 共 109 个手写文件，其中 29 个由 `js/modules/loader.js` 按需注入）。`node scripts/check-modules.mjs` 核对九件事（事实源 `contracts/modules.json`）：清单合法、`index.html` 与 core 逐条相等、`requires` 是前置依赖 DAG、按需包合法、`keeps` 导出在源码确有赋值、入口 `js/app.js` 最后且 `js/config.js` 最先、`js/**` 每个脚本都被引用（`js/workers/*` 例外）、每个 src 真实存在、tier 不得向上（越级须登记 `allowUpward` 与到期日）。`--selftest` 用 9 个负例证明这九类违约都会红——顺序错只在首次用到时 `undefined`。
 
 合计 **43 个运行项（冒烟 + 42 套件）**：每个套件单独 spawn，末尾打印「通过: N」，本文表格里的数字就是它。
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "name": "@idcu/format-xlsx-read",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "runtime": "node",
   "main": "./src/index.mjs",
   "dependencies": [

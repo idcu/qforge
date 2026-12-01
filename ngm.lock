@@ -10,9 +10,54 @@
       "moduleDigest": "sha256:32df759bdb4d84e72185432274a893fce83f6d39728e679222b4b39bfade18de",
       "subtreeOid": "sha1:0d205dd24b191898b9a8344b5f9654aeefe49c62",
       "version": "0.2.1",
-      "resolvedAt": "2026-11-23T10:38:00Z",
+      "resolvedAt": "2026-12-01T11:27:42Z",
       "vendorPath": "gitee.com/idcu/ngm-repo",
       "subPath": "packages/core/assets",
+      "requiredBy": [
+        "(root)"
+      ]
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/core/base64/v0.1.1",
+      "refType": "tag",
+      "commit": "c10c409e8a4536749aa91e04e2887d4a9f90a50a",
+      "moduleDigest": "sha256:653a0fff8f0a1273c45133050e7a7bcdedf8c30f6d290d2b464f71c355aa7490",
+      "subtreeOid": "sha1:f95415e7f6931d36670239279c71b20d9b104631",
+      "version": "0.1.1",
+      "resolvedAt": "2026-12-01T11:27:42Z",
+      "vendorPath": "gitee.com/idcu/ngm-repo",
+      "subPath": "packages/core/base64",
+      "requiredBy": [
+        "(root)"
+      ]
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/core/fsrs/v0.1.2",
+      "refType": "tag",
+      "commit": "b2b78a1e2324bef0f0d93223b5b5adfca02af1db",
+      "moduleDigest": "sha256:4543d3b4aac21449369a2c94dae9939667e3d3433ffe176502300aad4468f9f9",
+      "subtreeOid": "sha1:ef6dbb1b9b409016f9c28f6938b76c0209e9a879",
+      "version": "0.1.2",
+      "resolvedAt": "2026-12-01T11:27:42Z",
+      "vendorPath": "gitee.com/idcu/ngm-repo",
+      "subPath": "packages/core/fsrs",
+      "requiredBy": [
+        "(root)"
+      ]
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/core/rich-text/v0.1.1",
+      "refType": "tag",
+      "commit": "c10c409e8a4536749aa91e04e2887d4a9f90a50a",
+      "moduleDigest": "sha256:7c0236218246da8974084d922d55c70d709b6258a7505ae9f633bcce439ab8ba",
+      "subtreeOid": "sha1:8b9dc24fc3ac67d9690c3e44c52db0de385dc85a",
+      "version": "0.1.1",
+      "resolvedAt": "2026-12-01T11:27:42Z",
+      "vendorPath": "gitee.com/idcu/ngm-repo",
+      "subPath": "packages/core/rich-text",
       "requiredBy": [
         "(root)"
       ]
@@ -25,7 +70,7 @@
       "moduleDigest": "sha256:59551bd385c41d14477db34e627779b4876840f8fdc8e7f32964bdddf0698571",
       "subtreeOid": "sha1:b0afb1459c67a68779b6f7a53809e6d70319622f",
       "version": "0.3.1",
-      "resolvedAt": "2026-11-23T10:38:00Z",
+      "resolvedAt": "2026-12-01T11:27:42Z",
       "vendorPath": "gitee.com/idcu/ngm-repo",
       "subPath": "packages/core/util",
       "requiredBy": [
@@ -40,7 +85,7 @@
       "moduleDigest": "sha256:e3d5f202ebe24890c6d917231591b7218babd53b1355c6f33806ac097f85f6e5",
       "subtreeOid": "sha1:23a28a28a35f456eda7d6e3ab2094977e6cda397",
       "version": "0.3.1",
-      "resolvedAt": "2026-11-23T10:38:00Z",
+      "resolvedAt": "2026-12-01T11:27:42Z",
       "vendorPath": "gitee.com/idcu/ngm-repo",
       "subPath": "packages/format/dsv",
       "requiredBy": [
@@ -49,13 +94,28 @@
     },
     {
       "name": "gitee:idcu/ngm-repo",
-      "ref": "packages/format/xlsx-read/v0.3.2",
+      "ref": "packages/format/sqlite-read/v0.1.1",
       "refType": "tag",
-      "commit": "bb3c2abad28a4c548b3b66f3ef4a574d9d7371d5",
-      "moduleDigest": "sha256:8aca945581c064c585a6131e8629acfbd24a5da83b09829ed56f1d4c67d7f379",
-      "subtreeOid": "sha1:ab10f22474fcafbc8b8e02f5f610da246a5e9659",
-      "version": "0.3.2",
-      "resolvedAt": "2026-11-23T10:38:00Z",
+      "commit": "c10c409e8a4536749aa91e04e2887d4a9f90a50a",
+      "moduleDigest": "sha256:99bfddb20f6a697c4bb097665a1e46206c88033a732d771131fdbab44ccde490",
+      "subtreeOid": "sha1:bbdfe1751dbc51608e1ca9933037c9c4ef2b5b1d",
+      "version": "0.1.1",
+      "resolvedAt": "2026-12-01T11:27:42Z",
+      "vendorPath": "gitee.com/idcu/ngm-repo",
+      "subPath": "packages/format/sqlite-read",
+      "requiredBy": [
+        "(root)"
+      ]
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/format/xlsx-read/v0.3.3",
+      "refType": "tag",
+      "commit": "b2b78a1e2324bef0f0d93223b5b5adfca02af1db",
+      "moduleDigest": "sha256:6ad27d5a7c71c95d45a987200a3a0bb93f7beb0ef5b7c70e81287d100b2c8e43",
+      "subtreeOid": "sha1:bf8372b39a6de7623bb05f59829e9874f9c14c4e",
+      "version": "0.3.3",
+      "resolvedAt": "2026-12-01T11:27:42Z",
       "vendorPath": "gitee.com/idcu/ngm-repo",
       "subPath": "packages/format/xlsx-read",
       "requiredBy": [
@@ -70,7 +130,7 @@
       "moduleDigest": "sha256:05675378c321bf26ae8cfa2a9ee9f2c92c4afdfeb440aa46dd8ea7abbd8481dd",
       "subtreeOid": "sha1:e9c767ec91c7b3baf79053848ebd2312d02973b2",
       "version": "0.2.1",
-      "resolvedAt": "2026-11-23T10:38:00Z",
+      "resolvedAt": "2026-12-01T11:27:42Z",
       "vendorPath": "gitee.com/idcu/ngm-repo",
       "subPath": "packages/format/xml-lite",
       "requiredBy": [
@@ -86,7 +146,7 @@
       "moduleDigest": "sha256:ef3a2b597a3eb5108ea61e4c44cee2f93a86be8856617bfbf75e402f829dd337",
       "subtreeOid": "sha1:748e9fa2b0732bd53f7365b2f0fc4565ef76324e",
       "version": "0.2.1",
-      "resolvedAt": "2026-11-23T10:38:00Z",
+      "resolvedAt": "2026-12-01T11:27:42Z",
       "vendorPath": "gitee.com/idcu/ngm-repo",
       "subPath": "packages/format/zip",
       "requiredBy": [

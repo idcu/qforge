@@ -1,4 +1,4 @@
-﻿# 当前状态与已知缺陷（CURRENT-STATE）
+# 当前状态与已知缺陷（CURRENT-STATE）
 
 > **这份文档是什么**：回答接手时最常问的四件事——现在什么算"绿"、怎么用一条命令验、出问题怎么退回上一个 good state、当前版本与读数各是多少；并把**已知不绿 / 已知无覆盖**的项单独列出，避免把"文档没写红"读成"系统没问题"。
 > **读数的唯一声明处**：版本 / CACHE / schema / 去重键由 `scripts/docs-links.mjs` 对代码常量逐行复核；运行项、断言数、门禁数、首屏体积由 `scripts/docs-check.mjs --static` 复核。历史读数在 [BENCH-DATA](BENCH-DATA.md) 与 [BENCH-DATA-HISTORY](BENCH-DATA-HISTORY.md)，逐套件断言数在 [TESTING-SUITES](TESTING-SUITES.md)。
@@ -9,13 +9,13 @@
 | 项 | 当前值 | 事实源 | 谁复核 |
 |---|---|---|---|
 | 应用版本 | **1.0.3** | `package.json` 与 `js/config.js` | `check-release`（≥ 台账） |
-| SW 缓存 | **qforge-v112** | `sw.js` 的 `CACHE` | `check-release`、`sw-runtime` |
+| SW 缓存 | **qforge-v114** | `sw.js` 的 `CACHE` | `check-release`、`sw-runtime` |
 | 上次对外发布 | 1.0.3 / qforge-v89 / 2026-11-14 | `docs/release-ledger.json` | `check-release` |
 | 存储 schema | **7** | `js/modules/migrate-core.js` | `migrate` 套件 |
 | contentHash 版本 | **3**（64 位） | `js/utils/question-id.js` | `smoke` / `shard` 套件 |
 | 测试规模 | **43 个运行项（冒烟 + 42 套件）**，**7451 / 7451 通过** | `scripts/docs-baseline.json`（2026-12-01 批次 6 收尾轮 `--write` 刷新，同日实跑） | `test-all`、`docs-check --static` |
 | 性能门禁 | **64 项阈值** | `scripts/bench.mjs` 的 `GATE_TOTAL` | `bench --assert` |
-| 首屏体积 | 共 95 个文件（87 个 index 内联 js），**366.8 KB gzip / 977.0 KB raw** | 2026-12-01 批次 6 收尾轮逐文件 `gzip -9` 实测（Node 26.13 / zlib 1.3.2.1） | `docs-check --static` |
+| 首屏体积 | 共 98 个文件（90 个 index 内联 js），**367.1 KB gzip / 977.0 KB raw** | 2026-12-01 逐文件 `gzip -9` 实测（Node 26.13 / zlib 1.3.2.1；含 FSRS 换线新增的 vendor 首屏脚本） | `docs-check --static` |
 | 代码规模 | 109 个 `js/**` 文件 / 26,094 行（含空行；非空 24,333 行） | 递归读取 `js/**/*.js` | 人工脚本复算 |
 | 提交 | HEAD `6669c86`，542 个提交，最后提交 2026-11-24 | `git rev-list --count HEAD` | —— |
 | 审计评分 | **7.6 / 10**；70 条风险（9 高 / 19 中 / 36 低 / 6 信息） | [审计落档](QUALITY-AUDIT-2026-11-30.md) | 本轮人工复核 |

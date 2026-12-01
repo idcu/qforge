@@ -4,7 +4,8 @@
  * 不通过 index.html 加载，由 fsrs-train-client.js 在 http(s) 环境构造：
  *   new Worker('js/workers/fsrs-worker.js')
  * 依赖以 importScripts 注入（路径相对本 worker 文件）：
- *   ../modules/fsrs.js          —— FSRS-6 公式纯函数
+ *   ../../ngm.vendor/.../packages/core/fsrs/src/core.js —— FSRS-6 公式（公共模块）
+ *   ../modules/fsrs.js          —— 把公共模块接回 QB.FSRS 的接线层
  *   ../modules/fsrs-train-core.js —— 样本/损失/Adam 纯计算
  * Worker 不碰 LocalStorage：revlog 与初始权重由主线程消息传入，结果回传后
  * 由主线程 FSRSOpt.trainAsync 统一写盘（保证存储只有一个写入点）。
@@ -21,7 +22,11 @@
 self.window = self;
 
 try {
-  importScripts('../modules/fsrs.js', '../modules/fsrs-train-core.js');
+  importScripts(
+    '../../ngm.vendor/gitee.com/idcu/ngm-repo/packages/core/fsrs/src/core.js',
+    '../modules/fsrs.js',
+    '../modules/fsrs-train-core.js'
+  );
 } catch (e) {
   self.postMessage({ type: 'error', message: '训练依赖加载失败：' + (e && e.message) });
 }

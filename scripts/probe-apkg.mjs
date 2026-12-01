@@ -18,6 +18,7 @@ function loadReaders() {
     readersPromise = (async () => {
       await import(at('ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/zip/src/vendor/zip.js'));
       await import(at('js/utils/zip-reader.js'));
+      await import(at('ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/sqlite-read/src/core.js'));
       await import(at('js/utils/sqlite-reader.js'));
       await import(at('js/importers/anki-package.js'));
       return globalThis.QB;

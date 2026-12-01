@@ -70,6 +70,46 @@
         "QB.Assets =",
         "__idcuAssets"
       ]
+    },
+    {
+      "file": "js/utils/base64.js",
+      "modules": [
+        "packages/core/base64"
+      ],
+      "keeps": [
+        "QB.Base64 =",
+        "__idcuBase64"
+      ]
+    },
+    {
+      "file": "js/utils/rich-text.js",
+      "modules": [
+        "packages/core/rich-text"
+      ],
+      "keeps": [
+        "QB.RichText =",
+        "__idcuRichText"
+      ]
+    },
+    {
+      "file": "js/utils/sqlite-reader.js",
+      "modules": [
+        "packages/format/sqlite-read"
+      ],
+      "keeps": [
+        "QB.SqliteReader =",
+        "__idcuSqliteRead"
+      ]
+    },
+    {
+      "file": "js/modules/fsrs.js",
+      "modules": [
+        "packages/core/fsrs"
+      ],
+      "keeps": [
+        "QB.FSRS =",
+        "__idcuFsrs"
+      ]
     }
   ]
 }

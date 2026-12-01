@@ -9,9 +9,9 @@
 
 | 项 | 数量 | 说明 |
 | --- | --- | --- |
-| 清单总条数 | 115 | `modules.json` 的 `modules` 数组 |
-| 首屏脚本 | 87 | `index.html` 内联 `<script src>`，与清单中无 `load` 字段的条目逐条相等 |
-| 按需模块 | 28 | `load: "on-demand"`，由 `js/modules/loader.js` 的 `BUNDLES` 注入 |
+| 清单总条数 | 119 | `modules.json` 的 `modules` 数组 |
+| 首屏脚本 | 90 | `index.html` 内联 `<script src>`，与清单中无 `load` 字段的条目逐条相等 |
+| 按需模块 | 29 | `load: "on-demand"`，由 `js/modules/loader.js` 的 `BUNDLES` 注入 |
 | 手写 js 文件 | 109 | `js/**` 全部文件（24,957 行，含空行；非空 23,254 行）；含未进首屏的 Worker 入口等 |
 | 按需包 | 4 | `import` / `export` / `editor` / `backup` |
 

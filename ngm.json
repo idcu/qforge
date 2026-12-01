@@ -13,6 +13,24 @@
     },
     {
       "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/core/base64/v0.1.1",
+      "refType": "tag",
+      "path": "packages/core/base64"
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/core/fsrs/v0.1.2",
+      "refType": "tag",
+      "path": "packages/core/fsrs"
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/core/rich-text/v0.1.1",
+      "refType": "tag",
+      "path": "packages/core/rich-text"
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
       "ref": "packages/core/util/v0.3.1",
       "refType": "tag",
       "path": "packages/core/util"
@@ -25,7 +43,13 @@
     },
     {
       "name": "gitee:idcu/ngm-repo",
-      "ref": "packages/format/xlsx-read/v0.3.2",
+      "ref": "packages/format/sqlite-read/v0.1.1",
+      "refType": "tag",
+      "path": "packages/format/sqlite-read"
+    },
+    {
+      "name": "gitee:idcu/ngm-repo",
+      "ref": "packages/format/xlsx-read/v0.3.3",
       "refType": "tag",
       "path": "packages/format/xlsx-read"
     },

@@ -529,5 +529,14 @@ node scripts/task-timer.mjs report                      # 明细表 + 已完成�
 - **负控（新上限两侧各一次；合成样本让四包各自在上限内，只让全包越线）**：全包 132 962 B（129.8/130.0）→ **exit 0 判绿**；同一构造把 export 样本加 400 B 到 133 345 B（130.2/130.0）→ **exit 1 判红**，报 `✗ 全包去重 超限：130.2 > 130.0 KB gzip（超 0.2 KB）`，四包自身仍绿。日志 `2026-11-30/audit-fix/10-batch6-low/negative/nc15-size-gate.log`。
 - **零语义回收（逐文件 gzip 实测）**：按需包并集 25 个文件删空行 418 行 **−213 B**（模板字符串/块注释内空行 64 处保留——RECLAIM.md 的 276 B 含这 64 处，删了会改运行时文本）；`migrate-legacy.writeQuestions`（全仓 0 调用）**−54 B**；`question-editor.childTypeOptions`（与 `typeOptions` 逐字相同）**−20 B**。
 - **落地增量（export 包，含注释）**：Q-M17 `stripAnswers`（answer/blanks/reference_answer/analysis/annotation，递归材料子问题）+ 分享弹窗「包含答案」（默认不勾选）+ 分享结果「仅题面」说明 + `withAnswers` 透传；M14 分隔符计数（`/[；;|、]/`，递归子问题）+ 文本/表格格式导出前提示（JSON/.qbk 不提示）。实测 `import 60.6/65.0`、`export 25.1/30.0`、`editor 26.9/27.0`、`backup 29.5/30.0`、全包 **129.6/130.0**（余 0.4 KB）。
-- 首屏 **366.8 KB gzip / 977.0 KB raw**（gzip 持平，raw −0.3 KB 来自删死代码）；断言 7,418 → **7,451**（+33，exporter 套件 223→256）；负控：停用剥离 → 4 条转红（`nc16-qm17-strip-off.log`）、停用提示 → 2 条转红（`nc17-m14-hint-off.log`）。
+- 首屏 366.8 KB gzip / 977.0 KB raw（gzip 持平，raw −0.3 KB 来自删死代码；这两项当轮读数不加粗——`docs-check` 只认加粗的「首屏」读数，历史值加粗会被判漂移，见 §3.2-10 的 367.1）；断言 7,418 → **7,451**（+33，exporter 套件 223→256）；负控：停用剥离 → 4 条转红（`nc16-qm17-strip-off.log`）、停用提示 → 2 条转红（`nc17-m14-hint-off.log`）。
+
+### 3.2-10. 2026-12-01 公共模块换线：全包 130→131、首屏 367.1 KB gzip
+
+- **本轮做的事**：把 4 份「已抽出模块的残留整份实现」接回公共模块（`base64` / `rich-text` / `sqlite-read` / `fsrs`），并消除 xlsx-read 的 vendor 本地裁剪（L-36 回流上游 0.3.3 + 上游新增 `src/vendor/xlsx-write.js` 写侧入口，替代各仓自己裁剪 vendored 代码的做法）。fsrs 换线依赖上游 0.1.2 回流 Q-M07 / Q-L11 三笔修复；换线前后 `Object.keys(QB.FSRS)` 29 键逐位一致，`test-all` 43 套件 / 7,451 断言 0 失败。
+- **全包去重 132 758 → 133 613 B（+855 B）**：`sqlite-read` 换线 +805 B（适配层 1 192 + 上游 `core.js` 5 216 − 旧整份实现 5 603）、xlsx 写侧入口 +63 B、`xlsx-read/core.js` 恢复完整上游 −13 B。故 `__all__` 130→**131**，四个分包上限（30/65/27/30）一律不动。
+- **为什么这轮不做真回收**：新增字节是四条 vendor `core.js`，必须与 tag 逐字节一致（`ngm verify` 校验），删注释/空行会立刻破坏 vendor 一致性；能回收的只剩适配层注释，按「含约束内容的注释一律保留」不动。与 §3.2-9 的关键差别：上一轮回收的是**本仓**代码，本轮新增的是**上游字节**，回收动作与 vendor 完整性直接冲突。
+- **首屏 366.8 → 367.1 KB gzip / 977.0 KB raw**，文件 95→98、内联 js 87→90：新增 `ngm.vendor/.../core/fsrs/src/core.js`（16 438 B raw / 5 849 B gzip）与上一轮的 rich-text / base64 vendor 脚本；同时 `js/modules/fsrs.js` 22 659 → 2 005 B。净 +0.3 KB 就是「4 份重复实现换成 4 个 vendor 单例」的价格。
+- **负控（新上限两侧各一次）**：现态 133 613 B（130.5/131.0）→ **exit 0 判绿**；往 `js/modules/office-writer.js` 注入 900 B **不可压缩**随机内容 → 131.1/131.0 → **exit 1 判红**，报 `✗ 全包去重 超限：131.1 > 131.0 KB gzip（超 0.1 KB）`，四包自身仍绿；随后还原并校验 SHA256 一致。
+- **一个坑记下来**：负控第一次用 1 500 B **重复字符**注入，gzip 后不足 40 B，根本没越线（判绿但看不出是负控失效还是阈值错）。构造越线样本必须用不可压缩内容，否则等于没做负控。
 

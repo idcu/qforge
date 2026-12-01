@@ -52,8 +52,8 @@ section('FSRS 训练 Worker');
 const workerPath = 'js/workers/fsrs-worker.js';
 ok(fs.existsSync(path.join(ROOT, workerPath)), 'Worker 文件存在：' + workerPath);
 const workerSrc = read(workerPath);
-ok(/importScripts\(['"]\.\.\/modules\/fsrs\.js['"]/.test(workerSrc), 'Worker importScripts 加载 fsrs.js');
-ok(/importScripts\([^)]*fsrs-train-core\.js['"]\)/.test(workerSrc), 'Worker importScripts 加载 fsrs-train-core.js');
+ok(/importScripts\([^)]*\.\.\/modules\/fsrs\.js['"]/.test(workerSrc), 'Worker importScripts 加载 fsrs.js');
+ok(/importScripts\([^)]*fsrs-train-core\.js['"]\s*\)/.test(workerSrc), 'Worker importScripts 加载 fsrs-train-core.js');
 ['../modules/fsrs.js', '../modules/fsrs-train-core.js'].forEach((rel) => {
   const resolved = path.normalize(path.join(path.dirname(workerPath), rel));
   ok(fs.existsSync(path.join(ROOT, resolved)), 'Worker 依赖文件存在：' + rel);

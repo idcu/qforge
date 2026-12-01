@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 3,
+  "name": "@idcu/core-base64",
+  "version": "0.1.1",
+  "runtime": "node",
+  "main": "./src/index.mjs",
+  "dependencies": []
+}

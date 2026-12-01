@@ -9,6 +9,24 @@
     },
     {
       "from": "gitee:idcu/ngm-repo",
+      "to": "./ngm.vendor/gitee.com/idcu/ngm-repo/packages/core/base64",
+      "path": "packages/core/base64",
+      "main": "./src/index.mjs"
+    },
+    {
+      "from": "gitee:idcu/ngm-repo",
+      "to": "./ngm.vendor/gitee.com/idcu/ngm-repo/packages/core/fsrs",
+      "path": "packages/core/fsrs",
+      "main": "./src/index.mjs"
+    },
+    {
+      "from": "gitee:idcu/ngm-repo",
+      "to": "./ngm.vendor/gitee.com/idcu/ngm-repo/packages/core/rich-text",
+      "path": "packages/core/rich-text",
+      "main": "./src/index.mjs"
+    },
+    {
+      "from": "gitee:idcu/ngm-repo",
       "to": "./ngm.vendor/gitee.com/idcu/ngm-repo/packages/core/util",
       "path": "packages/core/util",
       "main": "./src/index.mjs"
@@ -17,6 +35,12 @@
       "from": "gitee:idcu/ngm-repo",
       "to": "./ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/dsv",
       "path": "packages/format/dsv",
+      "main": "./src/index.mjs"
+    },
+    {
+      "from": "gitee:idcu/ngm-repo",
+      "to": "./ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/sqlite-read",
+      "path": "packages/format/sqlite-read",
       "main": "./src/index.mjs"
     },
     {

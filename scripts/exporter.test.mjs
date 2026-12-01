@@ -539,7 +539,7 @@ section('export 按需包依赖完整');
   const bundle = (sandbox.QB.BUNDLES && sandbox.QB.BUNDLES.export) || [];
   const at = (part) => bundle.findIndex((f) => String(f).indexOf(part) >= 0);
   const dsv = at('/format/dsv/src/vendor/dsv.js');
-  const xlsx = at('/format/xlsx-read/src/vendor/xlsx.js');
+  const xlsx = at('/format/xlsx-read/src/vendor/xlsx-write.js');
   const xlsxCore = at('/format/xlsx-read/src/core.js');
   const office = at('js/modules/office-writer.js');
   const exporter = at('js/modules/exporter.js');

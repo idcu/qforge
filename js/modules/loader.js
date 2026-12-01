@@ -26,9 +26,10 @@
       'js/importers/line-parser.js',
       'js/importers/json-importer.js',
       'js/importers/csv-importer.js',
-      // 导入只用读侧 core；dsv.js 与 xlsx.js（写侧）在导入链路 0 引用
+      // 导入只用读侧 core；dsv.js 与 xlsx-write.js（写侧）在导入链路 0 引用
       'ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/xlsx-read/src/core.js',
       'js/importers/xlsx-importer.js',
+      'ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/sqlite-read/src/core.js',
       'js/utils/sqlite-reader.js',
       'js/importers/docx-importer.js',
       'js/importers/qbk-importer.js',
@@ -43,7 +44,7 @@
     // DSV/XLSX vendor 是 exporter（CSV）与 office-writer（XLSX）的直接依赖，必须同包且先注入；读侧 core 只在 import
     export: [
       'ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/dsv/src/vendor/dsv.js',
-      'ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/xlsx-read/src/vendor/xlsx.js',
+      'ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/xlsx-read/src/vendor/xlsx-write.js',
       'js/modules/office-writer.js',
       'js/modules/share-page.js',
       'js/modules/exporter-formats.js',

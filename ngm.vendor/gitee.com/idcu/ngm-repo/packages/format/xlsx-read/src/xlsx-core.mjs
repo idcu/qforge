@@ -72,7 +72,7 @@ function xlsxSheetToRows(xmlText,shared,opt){
         const vs=c.getElementsByTagName('v'); const raw=vs.length?vs[0].textContent:'';
         value=(t==='s')?(shared[parseInt(raw,10)]||''):raw;
       }
-      /* 列上限按列号判定（本地修订 L-36，与 core.js / vendor/xlsx.js 同款）：
+      /* 列上限按列号判定（L-36，与 core.js / vendor/xlsx.js 同款）：
          空单元格跳过不算越界，有值且越界则明确报错，不把行撑成 16k 项。 */
       if(idx>=L.maxCols){
         if(value==='') continue;

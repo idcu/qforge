@@ -10,7 +10,7 @@
 
 qforge 是一个**离线优先的单机刷题 / 考试 / 间隔复习 PWA**：题库、作答记录、复习调度全部存浏览器本地（LocalStorage 或 IndexedDB），可选连 REST 后端或 WebDAV 同步；没有账号体系、没有服务端渲染、没有运行时依赖。
 
-- **形态**：静态文件即产物。87 个首屏 classic `<script>` + 28 个按需模块，全部挂在单一全局 `QB` 上（`js/**` 实际 109 个文件 / 24,957 行），无打包器、无 ESM、无 npm 运行时依赖；`file://` 双击可用（SW 只在 http(s) 注册）。
+- **形态**：静态文件即产物。90 个首屏 classic `<script>` + 29 个按需模块，全部挂在单一全局 `QB` 上（`js/**` 实际 109 个文件 / 24,957 行），无打包器、无 ESM、无 npm 运行时依赖；`file://` 双击可用（SW 只在 http(s) 注册）。
 - **装配**：`contracts/modules.json` 115 条（87 首屏 + 28 按需），`index.html` 的 script 顺序必须逐条相等。
 - **数据**：7 组 Repository 契约（`js/data/contracts.js`），默认 `QB.LocalAdapter`；`DATA_BACKEND='api'` 时切 `QB.ApiAdapter`。
 - **复习**：FSRS-6，21 维权重；学习步 / 每日限额 / 保留率可按题库覆盖。

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T04:47:41.830Z",
+  "generatedAt": "2026-12-01T11:38:28.472Z",
   "runItems": 43,
   "suiteFiles": 42,
   "totalAssertions": 7451,
@@ -50,10 +50,10 @@
     "xml-lite.test.mjs": 39
   },
   "firstScreen": {
-    "scripts": 87,
-    "files": 95,
+    "scripts": 90,
+    "files": 98,
     "rawKB": "977.0",
-    "gzipKB": "366.8",
+    "gzipKB": "367.1",
     "measure": {
       "newline": "lf",
       "gzipLevel": 9,

@@ -14,7 +14,7 @@
  * 见 CHANGELOG.internal.md da7c197 条目）；换代后 activate 会删除旧缓存，新 SW 下首次请求
  * 未命中即回源，能确定性拿到新资源，不必依赖后台 revalidate 是否跑完。
  */
-const CACHE = 'qforge-v112';
+const CACHE = 'qforge-v114';
 // 本站缓存命名空间（R-11）：activate 只清理自己的旧版本，绝不动同源其他应用的缓存
 const CACHE_PREFIX = 'qforge-';
 const CORE = [
@@ -22,6 +22,7 @@ const CORE = [
   './icons/icon-192.png', './icons/icon-512.png',
   // FSRS 训练 Worker 链（Worker 不经 <script> 加载，需显式预缓存以支持离线训练）
   './js/workers/fsrs-worker.js',
+  './ngm.vendor/gitee.com/idcu/ngm-repo/packages/core/fsrs/src/core.js',
   './js/modules/fsrs.js',
   './js/modules/fsrs-train-core.js',
   // 功能级按需包（QB.BUNDLES）：首屏不加载，但必须预缓存，
@@ -34,9 +35,10 @@ const CORE = [
   './js/importers/json-importer.js',
   './js/importers/csv-importer.js',
   './ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/dsv/src/vendor/dsv.js',
-  './ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/xlsx-read/src/vendor/xlsx.js',
+  './ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/xlsx-read/src/vendor/xlsx-write.js',
   './ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/xlsx-read/src/core.js',
   './js/importers/xlsx-importer.js',
+  './ngm.vendor/gitee.com/idcu/ngm-repo/packages/format/sqlite-read/src/core.js',
   './js/utils/sqlite-reader.js',
   './js/importers/docx-importer.js',
   './js/importers/qbk-importer.js',

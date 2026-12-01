@@ -10,14 +10,14 @@
 
 ## 0. 30 秒认识
 
-- **形态**：87 个首屏 classic `<script>` + 28 个按需模块，全部挂在单一全局 `QB` 上；`js/**` 实际 109 个文件、24,957 行（含空行；非空 23,254 行）。无打包器、无 ESM、无运行时 npm 依赖。
-- **装配事实源**：`contracts/modules.json` 共 115 条（87 首屏 + 28 按需），`index.html` 的 script 顺序必须逐条相等，`scripts/check-modules.mjs` 强制对账。
+- **形态**：90 个首屏 classic `<script>` + 29 个按需模块，全部挂在单一全局 `QB` 上；`js/**` 实际 109 个文件、24,957 行（含空行；非空 23,254 行）。无打包器、无 ESM、无运行时 npm 依赖。
+- **装配事实源**：`contracts/modules.json` 共 119 条（90 首屏 + 29 按需），`index.html` 的 script 顺序必须逐条相等，`scripts/check-modules.mjs` 强制对账。
 - **分层**：`sample → config → data → utils → vendor → modules → importers → entry`，依赖只允许从高 tier 指向低 tier；数据层不许点名领域模块，领域模块不许直接碰 DOM/渲染器。
 - **数据**：7 组 Repository 契约（banks / questions / progress / reviews / revlog / weights / backup），默认 `QB.LocalAdapter`；`DATA_BACKEND='api'` 时切 `QB.ApiAdapter`。
 - **复习**：FSRS-6，21 维权重，学习步 / 每日限额 / 保留率可按题库覆盖。
 - **质量读数**：43 个运行项（冒烟 + 42 套件）、7,451 项断言、64 项阈值性能门禁、CI 六格矩阵（Node 20 / 24 / 26 × UTC / Asia-Shanghai）。断言与门禁数取自 `scripts/docs-baseline.json`（2026-12-01 批次 6 收尾轮 `docs-check --write` 刷新，同轮已实跑全量）。
-- **版本读数**：应用 1.0.3；SW 缓存 `qforge-v112`；本地 schema `v7`；contentHash 去重键 `3:`；HEAD `6669c86`（2026-11-24，542 个提交）。
-- **首屏体积**：共 95 个文件（87 个 index 内联 js），**366.8 KB gzip / 977.0 KB raw**（2026-12-01 批次 6 收尾轮本机实测：Node 26.13、zlib 1.3.2.1；较 §3.2-8 的 366.8 / 977.3 只减 raw −0.3 KB（删死代码 `writeQuestions`），gzip 持平，来源见 [BENCH.md §3.2-9](docs/BENCH.md)）。`docs-baseline.json` 已于同轮刷新为同值，口径说明见 [CURRENT-STATE §1](docs/CURRENT-STATE.md)。
+- **版本读数**：应用 1.0.3；SW 缓存 `qforge-v114`；本地 schema `v7`；contentHash 去重键 `3:`；HEAD `6669c86`（2026-11-24，542 个提交）。
+- **首屏体积**：共 98 个文件（90 个 index 内联 js），**367.1 KB gzip / 977.0 KB raw**（2026-12-01 本机实测：Node 26.13、zlib 1.3.2.1；较同轮 §3.2-9 读数 gzip +0.3 KB / raw 持平，增量来自 FSRS 换线新增的 vendor 首屏脚本 `core/fsrs/src/core.js`，来源见 [BENCH.md §3.2-9](docs/BENCH.md)）。`docs-baseline.json` 的 firstScreen 读数尚未随本次改动刷新（用户裁定后由 `docs-check --write` 落盘），口径说明见 [CURRENT-STATE §1](docs/CURRENT-STATE.md)。
 - **已知质量事实**：全量审计评分 7.6/10，70 条分级风险（9 高 / 19 中 / 36 低 / 6 信息）；`docs-check --static` 在本轮文档重写前为 exit=1；测试替身 `scripts/lib/idb-memory.mjs` 缺 `IDBKeyRange`，生产区间读路径没有断言覆盖。不要把这些当成"已修"。
 
 一句话心智模型：**`app.js` 编排状态与渲染，Repository 负责持久化，领域模块只经契约与端口访问外部，UI 只读 State 并输出字符串 HTML。**
