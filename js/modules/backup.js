@@ -20,7 +20,6 @@
   const AUTO_ID = 'pre-migration';
   const AUTO_CHUNK_KEYS = 100; // H1：每条备份记录 100 个键（值为原始 JSON 串，不解析成对象）
   const RAW_ENCODING = 'chunked-raw-v1';
-
   function idbOpen() {
     return new Promise((resolve, reject) => {
       let req;
@@ -37,7 +36,6 @@
       req.onerror = () => reject(req.error || new Error('IndexedDB 打开失败'));
     });
   }
-
   function idbRequest(mode, fn) {
     return idbOpen().then((db) => new Promise((resolve, reject) => {
       const tx = db.transaction(AUTO_STORE, mode);
@@ -49,7 +47,6 @@
       tx.onabort = () => { db.close(); reject(tx.error || new Error('IndexedDB 事务中止')); };
     }));
   }
-
   /**
    * IndexedDB **存在性**快速判断（不探活）。
    * 只用于选择备份路径：存在 ≠ 可用（隐私模式/策略禁用会在 open 时抛 SecurityError）。
@@ -59,7 +56,6 @@
   function hasIdb() {
     return typeof indexedDB !== 'undefined' && indexedDB !== null;
   }
-
   /**
    * 采集当前数据的**原始 JSON 串**（不解析成对象）：
    * 迁移前整库已落盘为字符串，直接引用这些字符串即零额外堆占用；
@@ -85,7 +81,6 @@
     });
     return items;
   }
-
   function autoMeta(info, startedAt, itemCount) {
     return {
       app: MAGIC,
@@ -104,13 +99,11 @@
       }
     };
   }
-
   /** 原始串备份是否完整（只读元信息，不解析载荷） */
   function isRawMeta(v) {
     return !!(v && typeof v === 'object' && v.app === MAGIC && v.encoding === RAW_ENCODING
       && typeof v.dataKeys === 'number' && typeof v.dataChunks === 'number');
   }
-
   /** 原始串分块 → 标准备份信封（仅在「读自动备份」时解析；不进入迁移热路径） */
   function decodeRawBackup(meta, chunks) {
     const data = {};
@@ -139,7 +132,6 @@
       progress: meta.progress
     };
   }
-
   /**
    * 现有「未被消费」的迁移前快照（P1-12）。
    * 上次迁移中止/失败（phase='captured'）后重试时，不得用可能半迁移的数据覆盖原始迁移前快照；
@@ -163,7 +155,6 @@
     if (!isBackup(back) || !back.progress || back.progress.phase === 'migrated') return null;
     return back;
   }
-
   /**
    * 写迁移前自动备份；**写失败即抛错**（调用方须中止迁移）。
    * IDB 路径：分块保存原始 JSON 串（每 100 键一条记录），不把全库解析成对象；
@@ -237,7 +228,6 @@
       throw e;
     }
   }
-
   /** 读取迁移前自动备份（无则 null） */
   async function readAutoBackup() {
     if (hasIdb()) {
@@ -252,7 +242,6 @@
     const v = QB.Storage.getFresh(QB.KEYS.metaMigrationBackup, null);
     return isBackup(v) ? v : null;
   }
-
   /** 标记自动备份已完成迁移（进度标记；失败静默，不影响迁移结果） */
   async function markAutoBackupDone() {
     if (hasIdb()) {
@@ -275,13 +264,11 @@
     QB.Storage.setSync(QB.KEYS.metaMigrationBackup, back);
     return true;
   }
-
   /** 删除迁移前自动备份（用户在备份弹窗里确认后调用） */
   async function clearAutoBackup() {
     if (hasIdb()) { await idbRequest('readwrite', (store) => store.clear()); return; }
     QB.Storage.remove(QB.KEYS.metaMigrationBackup);
   }
-
   /**
    * 恢复「数据载荷」（不含 app/version 外壳）。**唯一实现**：applyBackup 与数据层 backup.import 共用。
    * @param {Object} data 逻辑键 → 值
@@ -297,7 +284,6 @@
     // 分阶段水合（Phase 0 批次2）：恢复是整库改写（replace 还要删「载荷外旧键」），
     // 先补齐全部物理记录，否则只清理当前库、其它库残留数据会与新载荷叠加。
     if (QB.Storage && typeof QB.Storage.ensureAll === 'function') await QB.Storage.ensureAll();
-
     if (m === 'merge') {
       const keys = Object.keys(data);
       // 合并是逐键写入、非事务：先记旧值，失败时回滚已写键并给出清单（P1-13）
@@ -329,7 +315,6 @@
         throw err;
       }
     }
-
     const oldKeys = QB.Storage.keys();
     const snapshot = oldKeys.map((k) => [k, QB.Storage.get(k)]);
     const written = [];
@@ -359,7 +344,6 @@
     }
     return { keys: Object.keys(data).length, mode: m };
   }
-
   /**
    * 恢复备份（含外壳校验）；载荷经 QB.DB.backup.import（local 直写 / api REST），故为异步。
    * 载荷有两种布局（本地布局 / 后端布局），恢复时按当前后端自动转换，见下方「跨布局转换」。
@@ -398,7 +382,6 @@
     }
     return result;
   }
-
   /* ---------------- 跨布局转换（本地布局 ⇄ 后端布局） ----------------
    * 备份载荷有两种布局：
    *   - 本地布局：banks（camelCase 时间戳）+ questions:<bankId>:meta / questions:<bankId>:<i> 分片
@@ -411,12 +394,9 @@
    * 故 applyBackup 按 QB.DB.backend 自动转换；转换本身是纯函数，可被单测直接调用。
    * 实体字段映射复用 QB.Wire（js/data/wire.js），分片切分/拼接复用 QB.QuestionShards。
    */
-
   /** 两布局同名同义、只存在于本地侧的偏好键（后端载荷无对应键，恢复时保留本机现值） */
   const LOCAL_ONLY_META_KEYS = [QB.KEYS.metaDav, QB.KEYS.metaTheme, QB.KEYS.metaCurrentBank, QB.KEYS.metaSchema, QB.KEYS.metaStartPrefs];
-
   function hasKey(obj, k) { return Object.prototype.hasOwnProperty.call(obj, k); }
-
   /**
    * 后端布局识别：出现任一「只有后端布局才会有的无前缀键」即判定。
    * 本地布局永不写这些无前缀键（题目/进度/历史等一律带前缀），故不会误判。
@@ -426,7 +406,6 @@
     return isPlainMap(data.questions) || isPlainMap(data.progress) || isPlainMap(data.weights) ||
       isPlainMap(data.session) || Array.isArray(data.history) || Array.isArray(data.revlog);
   }
-
   /** 本地布局识别：含带前缀逻辑键（user:/meta:/questions:），或 banks 用 camelCase 时间戳 */
   function isLocalFormat(data) {
     if (!isPlainMap(data)) return false;
@@ -434,7 +413,6 @@
     const banks = data[QB.KEYS.banks];
     return Array.isArray(banks) && banks.some((b) => b && b.createdAt != null);
   }
-
   /** 后端布局载荷 → 本地布局（纯函数，不改输入） */
   function serverToLocal(data) {
     const src = isPlainMap(data) ? data : {};
@@ -466,7 +444,6 @@
     out[QB.KEYS.metaFsrsWeights] = isPlainMap(src.weights) ? src.weights : { global: null, banks: {} };
     return out;
   }
-
   /**
    * 本地布局载荷 → 后端布局（纯函数，不改输入）。用于 api 模式下恢复本地导出的备份。
    * 只处理后端 importData 认识的那 7 个键（本地专有 meta 偏好与后端无关，不透传）。
@@ -505,9 +482,7 @@
     });
     return out;
   }
-
   /* ---------------- 浏览器外壳 ---------------- */
-
   /**
    * 下载备份文件。
    * @param {string} [filename]
@@ -539,7 +514,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return { filename: name, assetCount: bundle ? bundle.assetCount : 0 };
   }
-
   /** 恢复确认弹窗（文件恢复与 WebDAV 恢复共用） */
   function confirmRestore(parsed) {
     return new Promise((resolve, reject) => {
@@ -586,7 +560,6 @@
       } catch (e) { reject(e); }
     });
   }
-
   function pickAndRestore() {
     // 坏文件/坏 JSON/坏 ZIP 必须给可读提示并 resolve(null)，不能只留 unhandled rejection
     // （旧实现按钮点了没反应，控制台一条红字，用户无从判断是文件坏了还是功能坏了）。
@@ -615,7 +588,6 @@
       document.body.removeChild(input);
     });
   }
-
   /** 备份/恢复管理弹窗（含容量显示与存储后端退路入口） */
   function openFlow() {
     const used = QB.Storage.usageBytes();
@@ -745,7 +717,6 @@
       }
     );
   }
-
   QB.Backup = {
     buildBackup: P.buildBackup, applyBackup, isBackup: P.isBackup, redactSecrets: P.redactSecrets,
     readAllData: P.readAllData, applyData, foldLayout: P.foldLayout,
@@ -758,7 +729,6 @@
     confirmRestore,
     download, pickAndRestore, openFlow
   };
-
   /* R-03：领域向数据层注册端口（L2 → L1 注册），local-adapter 不再反向点名本模块。 */
   if (QB.LocalAdapter && QB.LocalAdapter.hooks) {
     QB.LocalAdapter.hooks.backup = { readAllData: P.readAllData, applyData: applyData };

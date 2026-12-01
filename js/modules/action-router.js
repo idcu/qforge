@@ -198,10 +198,10 @@
       case 'start-chapter':
         return openChapterDialog();
       case 'nav-search':
-        State.view = 'search';
+        State.setView('search');
         return render();
       case 'back-home':
-        State.view = 'home';
+        State.setView('home');
         return render();
       case 'retry-wrong':
         return startResultWrongQuiz();
@@ -366,7 +366,9 @@
 
       /* —— FSRS 参数优化 —— */
       case 'fsrs-scope': {
-        State.fsrsScope = el.dataset.scope || null;
+        // Q-L13：作用域只接受 null（全局）或现存题库 id；未知 id 回落全局，
+        // 否则已删除的库会留在 State 里，训练时按「本题库」静默跑。
+        State.setFsrsScope(el.dataset.scope);
         return render();
       }
       case 'fsrs-train': {

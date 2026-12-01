@@ -8,11 +8,8 @@
   'use strict';
   const QB = (global.QB = global.QB || {});
   const MAGIC = 'qforge-backup';
-
-  /**
-   * 敏感字段脱敏（备份可安全分享/外发/上云）：当前覆盖 meta:dav.pass（WebDAV 密码）。
-   * 纯函数、不改输入；非密字段（地址/账号/上次同步信息）保留，恢复后需重填密码。
-   */
+  /** Q-L14：除密码外，WebDAV 地址与账号也剔除（可识别到人，备份可能被分享/上云）；
+   *  只保留与身份无关的同步统计（v/lastAt/lastName/lastSize）。纯函数，不改输入。 */
   function redactSecrets(data) {
     const out = {};
     Object.keys(data).forEach((k) => {
@@ -21,6 +18,8 @@
         const copy = Object.assign({}, v);
         delete copy.pass;      // 旧版明文字段
         delete copy.passEnc;   // C027 密文字段（诊断/导出时同样不带走）
+        delete copy.baseUrl;   // Q-L14：私有目录地址
+        delete copy.user;      // Q-L14：账号
         out[k] = copy;
       } else {
         out[k] = v;
@@ -28,12 +27,10 @@
     });
     return out;
   }
-
   const REVIEW_PREFIX = QB.KEYS.review('');      // 'user:review:'
   const REVIEW_META_PREFIX = QB.KEYS.reviewMeta(''); // 'user:reviewMeta:'
   const REVIEW_CHUNK_PREFIX = 'user:reviewChunk:';
   const SEG_PREFIX = 'user:revlog:';
-
   /** 运行期元数据：不进入备份（迁移锁/断点映射/本地同步版本号/迁移前自动备份/后端选择标记） */
   function isRuntimeKey(k) {
     return k === QB.KEYS.metaMigrationLock ||
@@ -45,7 +42,6 @@
       k.indexOf(REVIEW_META_PREFIX) === 0 ||
       (k.indexOf(SEG_PREFIX) === 0 && /^\d+$/.test(k.slice(SEG_PREFIX.length)));
   }
-
   /** per-hash 复习状态键所属题库（'user:review:<bankId>:<hash>'） */
   function reviewBankOf(k) {
     if (k.indexOf(REVIEW_PREFIX) !== 0) return null;
@@ -53,7 +49,6 @@
     const cut = rest.indexOf(':');
     return cut < 0 ? null : rest.slice(0, cut);
   }
-
   /**
    * 备份布局折叠（schema v5 → 旧整表形状）：per-hash 复习状态折叠为 user:review:<bank> 整表，
    * 分段 revlog 折叠为 user:revlog 数组，并剔除运行期元数据。
@@ -65,7 +60,6 @@
     const out = {};
     const reviewBanks = new Set();
     const perStates = {};
-
     Object.keys(src).forEach((k) => {
       if (isRuntimeKey(k)) return;
       // 防御：若导入的原始数据带有 v7 物理块记录，同样折叠进 per-hash 逻辑形状
@@ -89,7 +83,6 @@
       }
       out[k] = src[k];
     });
-
     reviewBanks.forEach((bank) => {
       const legacy = isPlainMap(src[QB.KEYS.review(bank)]) ? src[QB.KEYS.review(bank)] : {};
       const per = perStates[bank] || {};
@@ -97,7 +90,6 @@
       if (Object.keys(merged).length) out[QB.KEYS.review(bank)] = merged;
       else delete out[QB.KEYS.review(bank)];
     });
-
     // 分段 revlog → 数组（清单优先；无清单时按物理分段索引升序拼接）
     const hasSegs = Object.keys(src).some((k) => k.indexOf(SEG_PREFIX) === 0 && /^\d+$/.test(k.slice(SEG_PREFIX.length)));
     if (hasSegs) {
@@ -119,7 +111,6 @@
     }
     return out;
   }
-
   /** 读取全部应用数据键 → {key: value}（唯一实现：buildBackup 与数据层 backup.export 共用） */
   function readAllData() {
     QB.Storage.forceSync(); // 确保防抖写入的数据已落盘
@@ -127,7 +118,6 @@
     QB.Storage.keys().forEach((k) => { data[k] = QB.Storage.get(k); });
     return foldLayout(data);
   }
-
   /**
    * v5 备份载荷 → 旧客户端（schema ≤4）兼容载荷（纯函数，不改输入）。
    * 降级内容：题目分片折叠为单 blob、contentHash v3→v2、复习整表键 / wrong / fav / revlog
@@ -141,7 +131,6 @@
     const out = {};
     const banks = new Map(); // bankId -> { shards: [[i, list]], legacy: list|null }
     const Q_PREFIX = QB.KEYS.questions('');
-
     Object.keys(src).forEach((k) => {
       if (k.indexOf(Q_PREFIX) !== 0) return;
       const rest = k.slice(Q_PREFIX.length);
@@ -160,12 +149,10 @@
       }
       banks.set(bankId, entry);
     });
-
     const hashMap = new Map(); // v3 → v2
     const reverse = new Map(); // v2 → v3（冲突检测）
     const collisions = [];
     const downgrade = (h) => hashMap.has(h) ? hashMap.get(h) : h; // 孤儿状态保留原值
-
     banks.forEach((entry, bankId) => {
       const list = entry.shards.length
         ? entry.shards.sort((a, b) => a[0] - b[0]).reduce((acc, s) => acc.concat(s[1]), [])
@@ -182,13 +169,11 @@
         return Object.assign({}, q, { contentHash: v2 });
       });
     });
-
     if (collisions.length) {
       const c = collisions[0];
       throw new Error('无法导出兼容旧版备份：' + collisions.length + ' 组题目在 32 位旧 hash 下冲突'
         + '（' + c.v2 + '：' + c.a + ' / ' + c.b + '），旧客户端会静默合并。请改用 API 后端或升级旧客户端。');
     }
-
     const REVIEW_PREFIX = QB.KEYS.review('');
     Object.keys(src).forEach((k) => {
       if (k.indexOf(Q_PREFIX) === 0) return;
@@ -215,7 +200,6 @@
     out[QB.KEYS.metaSchema] = 4;
     return out;
   }
-
   /**
    * 读取全部应用数据 → 备份对象（值为已解析的 JS 对象；敏感密码已脱敏）。
    * 载荷经 QB.DB.backup.export（local=LocalStorage / api=REST），故为异步。
@@ -244,11 +228,9 @@
     if (progress && typeof progress === 'object') out.progress = progress;
     return out;
   }
-
   function isBackup(obj) {
     return obj && typeof obj === 'object' && obj.app === MAGIC && obj.data && typeof obj.data === 'object';
   }
-
   /**
    * 恢复前版本校验：备份 schema 高于当前客户端时明确拒绝（不半恢复）。
    * 缺失 schemaVersion 的旧备份按 0 处理（全部可恢复，随后由 Migration 归一）。
@@ -260,12 +242,9 @@
       throw new Error('备份 schema v' + v + ' 高于当前客户端 v' + cur + '，请先升级 qforge 再恢复（未写入任何数据）');
     }
   }
-
   /** 纯对象判定（原 backup.js 内联于跨布局段，拆分后供两侧共用） */
   function isPlainMap(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
-
   /* ---------------- 含图片资产的备份包（.qfbk：backup.json + assets/*） ---------------- */
-
   /** 扫描全部题库的题目，返回被引用的资产 id 集合 */
   async function globallyReferencedAssetIds() {
     const ids = [];
@@ -276,7 +255,6 @@
     }
     return ids;
   }
-
   /**
    * 有图片资产时打 ZIP 包；无资产返回 null（调用方走纯 JSON 旧路径，保持兼容）
    * @param {Object} [payload] 已构建的备份对象（缺省按当前数据构建；降级导出复用同一打包链路）
@@ -292,7 +270,6 @@
       assetCount: assets.length
     };
   }
-
   /**
    * 恢复备份包中的资产：**先写后切**（C017/P2-11）。
    * 先写入新资产，成功后才在 replace 模式清理不在新集合中的旧资产；
@@ -310,7 +287,6 @@
     }
     return list.length;
   }
-
   /**
    * 恢复资产前的结构校验（P1-13）：id 非空、bytes 非空。
    * 不合规时在「数据恢复之前」拒绝，避免出现「数据已改写、图片没恢复」的半套状态。
@@ -331,7 +307,6 @@
     }
     return { ok: true, ids: ids, error: '' };
   }
-
   /** 备份体积/条目上限（P1-14，取值见 CONFIG.LIMITS，与 zip-reader 上限对齐） */
   function backupLimits() {
     const L = (QB.CONFIG && QB.CONFIG.LIMITS) || {};
@@ -340,12 +315,10 @@
       maxKeys: Number(L.BACKUP_MAX_KEYS) || 10000
     };
   }
-
   function byteLengthOf(text) {
     try { if (typeof Blob !== 'undefined') return new Blob([text]).size; } catch (_) { /* Blob 不可用时退化到 TextEncoder */ }
     try { return new TextEncoder().encode(text).byteLength; } catch (_) { return text.length; }
   }
-
   function assertKeyLimit(backup) {
     const limit = backupLimits();
     const n = Object.keys((backup && backup.data) || {}).length;
@@ -354,7 +327,6 @@
         '；请分库导出或改用 .qfbk 包');
     }
   }
-
   /** 导出前校验载荷规模（超限明确拒绝，不产出读不回来的备份） */
   function assertExportablePayload(payload) {
     const limit = backupLimits();
@@ -366,7 +338,6 @@
     }
     return true;
   }
-
   /**
    * 导出前校验资产包体积（与导入端同一上限）。
    * 不变量：凡被允许导出的文件必须能被导入端接受，不允许产出「能导出但导不回」的备份。
@@ -380,7 +351,6 @@
     }
     return true;
   }
-
   /** 解析失败时补一句人话（保留原错误为 cause） */
   function wrapParseError(cause, message) {
     const err = new Error(message);
@@ -388,7 +358,6 @@
     if (cause && cause.code) err.code = cause.code;
     return err;
   }
-
   /** 解析 JSON，失败时把 SyntaxError 换成用户能看懂的一句话 */
   function parseJsonOr(text, label) {
     try { return JSON.parse(text); }
@@ -397,7 +366,6 @@
         '）；请确认选中的是本应用导出的 .json/.qfbk，且文件未被截断或改写');
     }
   }
-
   /** 解析备份文件：自动识别 ZIP 包（PK 头）或 JSON */
   async function parseBackupFile(buffer) {
     const limit = backupLimits();
@@ -425,7 +393,6 @@
     assertKeyLimit(backup);
     return { backup: backup, assets: [] };
   }
-
   QB.BackupPack = {
     MAGIC, isPlainMap,
     redactSecrets, isRuntimeKey, reviewBankOf, foldLayout, readAllData, toLegacyPayload,

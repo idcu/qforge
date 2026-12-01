@@ -10,25 +10,20 @@
   const QB = (global.QB = global.QB || {});
   const UI = QB.UIRenderer;
   const esc = QB.Helpers.escapeHtml;
-
   const PAGE_SIZE = 10;
   const { remove, removeMany, isMaterialQuestion, openEditor, openMaterialEditor } = QB.QuestionEditor;
-
-
   /* ---------------- 题库内题目管理（列表/筛选/分页/批量删） ---------------- */
-
   function difficultyBadge(d) {
     d = Number(d) || 0;
     if (!d) return '';
     return '<span class="diff-badge diff-' + d + '" title="难度 ' + d + '">' + '★'.repeat(d) + '</span>';
   }
-
   function openManager(bank) {
     const state = { page: 1, type: '', keyword: '', tag: '', difficulty: '' };
-
+    let kwTimer = null; // Q-L13：关窗清定时器
+    const clearKwTimer = () => { if (kwTimer) { clearTimeout(kwTimer); kwTimer = null; } };
     return new Promise((resolve) => {
-      const finish = () => { UI.closeModal(); resolve(); };
-
+      const finish = () => { clearKwTimer(); UI.closeModal(); resolve(); };
     /** 全量读取后在客户端按 题型/标签/难度/关键词 过滤再分页（与搜索页同一套 SearchFilter）。
      *  读取复用 QB.DB.loadQuestions 整库缓存：仅当题库或题目被改动时才重新解析。 */
     async function fetchPage() {
@@ -48,7 +43,6 @@
       const items = list.slice((page - 1) * size, page * size);
       return { items, total, page, size };
     }
-
     async function render() {
       const { items, total, page, size } = await fetchPage();
       const pages = Math.max(1, Math.ceil(total / size));
@@ -66,7 +60,6 @@
         '<button class="btn btn-sm btn-ghost" data-qm="edit">编辑</button>' +
         '<button class="btn btn-sm btn-ghost btn-danger-text" data-qm="del">删除</button>' +
         '</div></div>').join('');
-
       const box = document.getElementById('modal-root').querySelector('.modal');
       if (!box) return;
       box.querySelector('[data-qm="list"]').innerHTML = rows || '<div class="empty">该条件下没有题目</div>';
@@ -77,23 +70,26 @@
       const bar = box.querySelector('[data-qm="bar"]');
       bar.style.display = total ? 'block' : 'none';
     }
-
     function answerPreview(q) {
       if (q.type === 'essay') return (q.reference_answer || '').slice(0, 12) || '（参考答案）';
       if (q.type === 'fill') return QB.AnswerText.joinBlanks(q.blanks);
       return q.answer || '';
     }
-
+    /** 标签候选项（编辑题目后可能新增/删除标签；只刷新下拉，不重建弹窗） */
+    function refreshTags() {
+      QB.DB.loadQuestions(bank.id).then((r) => QB.SearchFilter.tags(r.items || [])).then((allTags) => {
+        const tagSel = document.querySelector('[data-qm="tag"]');
+        if (!tagSel) return;
+        const cur = state.tag;
+        tagSel.innerHTML = '<option value="">全部标签</option>' +
+          allTags.map((t) => '<option value="' + esc(t) + '"' + (t === cur ? ' selected' : '') + '>' + esc(t) + '</option>').join('');
+      });
+    }
+    // 编辑器叠加在本弹窗之上（弹窗层栈）：关闭编辑器层后本层 DOM 未销毁，
+    // 只需刷新列表与标签，不能再调 openModal 重建（那会在栈上多叠一层管理弹窗）。
+    const afterEdit = () => { UI.closeModal(); refreshTags(); render(); };
     function show() {
-    // 标签/难度候选项来自当前题库
-    const allTagsPromise = QB.DB.loadQuestions(bank.id).then((r) => QB.SearchFilter.tags(r.items || []));
-    allTagsPromise.then((allTags) => {
-      const tagSel = document.querySelector('[data-qm="tag"]');
-      if (!tagSel) return;
-      const cur = state.tag;
-      tagSel.innerHTML = '<option value="">全部标签</option>' +
-        allTags.map((t) => '<option value="' + esc(t) + '"' + (t === cur ? ' selected' : '') + '>' + esc(t) + '</option>').join('');
-    });
+    refreshTags();
     UI.openModal(
       '<h3>题目管理 · ' + esc(bank.name) + '</h3>' +
       '<div class="toolbar">' +
@@ -113,17 +109,15 @@
       '<div data-qm="list"></div>' +
       '<div class="li-meta" data-qm="pager" style="margin-top:10px"></div>',
       (modal) => {
-        modal.querySelector('[data-qm="close"]').onclick = () => finish();        modal.querySelector('[data-qm="add"]').onclick = () => openEditor(bank, null, show);
-        modal.querySelector('[data-qm="add-material"]').onclick = () => openMaterialEditor(bank, null, show);
+        modal.querySelector('[data-qm="close"]').onclick = () => finish();        modal.querySelector('[data-qm="add"]').onclick = () => openEditor(bank, null, afterEdit);
+        modal.querySelector('[data-qm="add-material"]').onclick = () => openMaterialEditor(bank, null, afterEdit);
         modal.querySelector('[data-qm="type"]').addEventListener('change', (e) => { state.type = e.target.value; state.page = 1; render(); });
         modal.querySelector('[data-qm="diff"]').addEventListener('change', (e) => { state.difficulty = e.target.value; state.page = 1; render(); });
         modal.querySelector('[data-qm="tag"]').addEventListener('change', (e) => { state.tag = e.target.value; state.page = 1; render(); });
-        let kwTimer = null;
         modal.querySelector('[data-qm="kw"]').addEventListener('input', (e) => {
-          clearTimeout(kwTimer);
+          clearKwTimer();
           kwTimer = setTimeout(() => { state.keyword = e.target.value.trim(); state.page = 1; render(); }, 250);
         });
-
         const onManagerClick = async (e) => {
           const prev = e.target.closest('[data-qm="prev"]');
           const next = e.target.closest('[data-qm="next"]');
@@ -146,8 +140,8 @@
           if (edit) {
             const id = edit.closest('.qe-row').getAttribute('data-id');
             const q = (await QB.DB.questions.get(id));
-            if (isMaterialQuestion(q)) return openMaterialEditor(bank, q, show);
-            return openEditor(bank, q, show);
+            if (isMaterialQuestion(q)) return openMaterialEditor(bank, q, afterEdit);
+            return openEditor(bank, q, afterEdit);
           }
           if (del) {
             const row = del.closest('.qe-row');
@@ -162,23 +156,20 @@
         modal.addEventListener('click', (e) => {
           onManagerClick(e).catch((ex) => UI.toast('操作失败：' + (ex && ex.message ? ex.message : ex), 'err'));
         });
-
         render();
       },
       // M-07：Esc 关闭也必须 settle（关闭按钮走 finish()，重复 resolve 无副作用）
-      () => resolve()
+      // Q-L13：Esc 同样清定时器
+      () => { clearKwTimer(); resolve(); }
     );
     }
-
     show();
     });
   }
-
   /** 旧入口保留兼容：直接打开管理器 */
   function openReservedDialog(bank) {
     if (bank) openManager(bank);
   }
-
   QB.QuestionEditor.openManager = openManager;
   QB.QuestionEditor.openReservedDialog = openReservedDialog;
 })(window);

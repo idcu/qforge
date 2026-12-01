@@ -63,8 +63,9 @@ section('WebDAV 密码脱敏（备份可安全分享，评估报告中优先级#
   const bp = await QB.Backup.buildBackup();
   const dav = bp.data[QB.KEYS.metaDav];
   ok(!!dav && dav.pass === undefined, '备份不含 WebDAV 明文密码');
-  eq(dav.baseUrl, 'https://dav.example.com/', '非密字段（地址）保留');
-  eq(dav.user, 'u1', '非密字段（账号）保留');
+  eq(dav.baseUrl, undefined, 'Q-L14-b 备份不带 WebDAV 地址（私有目录路径）');
+  eq(dav.user, undefined, 'Q-L14-b 备份不带 WebDAV 账号');
+  eq(dav.lastAt, 1, 'Q-L14-b 与身份无关的同步时间仍保留');
   eq(dav.passEnc, undefined, '备份不携带密码密文（C027）');
   // 本地配置不受备份脱敏影响
   eq((await QB.SyncDAV.loadConfig()).pass, 's3cret', '脱敏不改本地原配置（纯函数）');

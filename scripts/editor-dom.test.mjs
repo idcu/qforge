@@ -475,6 +475,22 @@ section('题库管理器：列表 / 分页 / 筛选 / 批删 / 编辑路由');
   await tick(30);
   ok(openCalls[openCalls.length - 1].indexOf('材料题编辑') >= 0, '材料题编辑路由到材料编辑器');
 
+  // Q-L13：关键词防抖在关窗后不得再触发渲染（定时器随 finish 一起清掉）
+  {
+    const realLoad = QB.DB.loadQuestions;
+    let loads = 0;
+    QB.DB.loadQuestions = function () { loads += 1; return realLoad.apply(this, arguments); };
+    kwInput.value = '不存在的关键词';
+    kwInput.dispatch('input', { target: kwInput });
+    await tick(10);
+    eq(loads, 0, 'Q-L13 关键词防抖未到点前不查询');
+    box._qs['[data-qm="close"]'].onclick();
+    await done;
+    await tick(400);
+    eq(loads, 0, 'Q-L13 关窗后待触发的关键词防抖不再跑 render（清掉了定时器）');
+    QB.DB.loadQuestions = realLoad;
+  }
+
   // 关闭收口
   box._qs['[data-qm="close"]'].onclick();
   await done;

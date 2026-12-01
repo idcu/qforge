@@ -51,6 +51,8 @@
     fsrsScope: null,      // FSRS 权重作用域：null=全局，或 bankId
     // 持久存储告警（如迁移未完成、本页写入仍未落盘）：由 updateStatus 每次渲染追加，避免被普通文案覆盖
     storageNotice: '',
+    // Q-M19：schema 版本异常时的只读状态 {code, message, fromVersion}（null=可写）
+    readOnly: null,
     // 启动失败时的原始错误（兜底后仍保留，供「下载诊断信息」导出栈与状态）
     bootError: null
   };
@@ -63,6 +65,23 @@
     { key: 'stats', label: '统计' },
     { key: 'search', label: '搜索' }
   ];
+
+  /* Q-L13：视图与 FSRS 作用域的**唯一切换入口**。
+   * 以前 action-router 直接 `State.view = …` / `State.fsrsScope = …`，绕过了白名单校验：
+   * 未知视图名会把整页渲染成空白，已删除题库的 id 会留在作用域里（训练时静默按「本题库」跑）。
+   * 统一收口后，新增视图/清理逻辑只改这一处。 */
+  const VIEWS = ['home', 'banks', 'quiz', 'result', 'wrong', 'favorites', 'history', 'stats', 'search'];
+  State.setView = function (next) {
+    const v = String(next == null ? '' : next);
+    if (VIEWS.indexOf(v) < 0) return State.view;
+    State.view = v;
+    return v;
+  };
+  State.setFsrsScope = function (scope) {
+    const id = scope ? String(scope) : null;
+    State.fsrsScope = id && State.banks.some((b) => b.id === id) ? id : null;
+    return State.fsrsScope;
+  };
 
   const view = () => document.getElementById('view');
   let viewBound = false;
@@ -796,7 +815,9 @@
     document.addEventListener('keydown', (e) => {
       const modal = document.getElementById('modal-root');
       if (e.key === 'Escape' && modal && !modal.hidden) { UI.closeModal(); return; }
-      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      // Q-M21：弹窗打开时 Enter/1–8/←→ 不得穿透到背后的答题快捷键
+      if (modal && !modal.hidden) return;
+      if (e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
       if ((e.key === '?' || (e.shiftKey && e.key === '/')) && !(e.ctrlKey || e.metaKey || e.altKey)) {
         if (modal.hidden) { openHelp(); e.preventDefault(); }
         return;
@@ -875,6 +896,22 @@
     // 存储底座：有 'idb' 标记则把 IndexedDB 全量水合进 Storage 缓存；否则保持 LocalStorage
     // （v5→v6 迁移会在 Migration.run 里持锁、先备份、逐键校验后切换）。
     try { await QB.Storage.initStore(); } catch (e) { /* detect 已内部回落，启动不因 IDB 不可用失败 */ }
+    // Q-H06：本地优先应用必须显式申请持久化存储。之前从未调用 persist()：浏览器在空间压力
+    // 或「清理站点数据」时可直接回收 IndexedDB/LocalStorage，题库与复习进度一起丢。
+    // 尽力而为：不阻塞启动；被拒时每会话只提示一次，指向可执行的导出备份。
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      Promise.resolve().then(async () => {
+        const st = navigator.storage;
+        const already = typeof st.persisted === 'function' ? await st.persisted() : false;
+        const granted = already || await st.persist();
+        if (granted) return;
+        let warned = false;
+        try { warned = sessionStorage.getItem('qforge:persist-warned') === '1'; } catch (e) { warned = false; }
+        if (warned) return;
+        try { sessionStorage.setItem('qforge:persist-warned', '1'); } catch (e) { /* 隐私模式忽略 */ }
+        UI.toast('未获得持久化存储：浏览器清理站点数据或空间不足时本机题库/进度可能被回收，请定期导出备份', 'err');
+      }).catch(() => { /* 不支持/隐私模式：不影响启动 */ });
+    }
     // T10：落盘失败必须有可见出口（同错误去重）。Storage 已保留待写并自动重试，
     // 这里只负责不让失败停留在 console —— 复用后台错误提示，正常路径不产生任何提示。
     if (QB.Storage && typeof QB.Storage.onWriteError === 'function') {
@@ -940,7 +977,21 @@
       // F1：迁移中任何失败（典型：隐私模式/策略禁用导致 IndexedDB open 抛 SecurityError，
       // 进而自动备份失败）都必须**可见但不打断**：记录错误、提示已回退，继续启动。
       // 数据仍完整保留在 LocalStorage（迁移写入前即中止），版本号不推进，下次启动会再次尝试 IDB。
-      if (e && e.code === 'LS_CAPACITY') {
+      if (e && (e.code === 'SCHEMA_TOO_NEW' || e.code === 'SCHEMA_INVALID')) {
+        // Q-M19：数据版本高于本应用 / 版本戳不可识别 —— 应用照常启动，但**绝不改写数据**。
+        // 置全局写门禁（Storage 的 set/setSync/remove/flush 全部拒绝）+ 常驻只读横幅，
+        // 让用户明确看到「本次启动未改动任何数据」，升级应用后重启即可恢复写入。
+        console.error('[Migration] schema 版本守卫中止迁移，进入只读模式：', e);
+        const ro = QB.Storage.setReadOnly({
+          code: e.code, message: e.message, fromVersion: e.fromVersion || null
+        });
+        State.readOnly = ro;
+        State.storageNotice = '只读模式（数据版本异常，本次未写入）';
+        if (UI && typeof UI.showReadOnlyBanner === 'function') UI.showReadOnlyBanner(e.message);
+        const roStatus = document.getElementById('status-text');
+        if (roStatus) roStatus.textContent = '只读模式：' + e.message;
+        UI.toast(e.message, 'err');
+      } else if (e && e.code === 'LS_CAPACITY') {
         // 容量预检在写入前中止：给出已用/上限/所需的具体数字，而不是「写到一半失败」
         console.warn('[Migration] 容量预检未通过，跳过本次存储升级：', e.preflight);
         UI.toast(e.message, 'err');

@@ -449,8 +449,9 @@ section('焦点管理：模态焦点进入/回位/Tab 循环/Esc 关闭（源码
   const ioSrc = fs.readFileSync(path.join(QB_DIR, 'js/modules/data-io.js'), 'utf8');
   const exportSrc = fs.readFileSync(path.join(QB_DIR, 'js/modules/exporter.js'), 'utf8');
   ok(/function openModal\(html, onMount, onClose, returnFocusTo\)/.test(uiSrc) &&
-    /lastFocus\s*=\s*explicit\s*\|\|\s*\(alreadyOpen\s*\?\s*lastFocus\s*:\s*current\)/.test(uiSrc),
-    'openModal 支持显式 returnFocusTo：异步入口触发元素优先，嵌套弹窗沿用外层入口');
+    /lastFocus\s*=\s*explicit\s*\|\|\s*\(prev\s*\?/.test(uiSrc) &&
+    /insidePrev\s*\?\s*current\s*:\s*prev\.lastFocus/.test(uiSrc),
+    'openModal 支持显式 returnFocusTo：异步入口触发元素优先；嵌套弹窗回到父层内的触发元素，否则沿用外层入口');
   ok(/function importFlow\(bank, returnFocusTo\)/.test(ioSrc) && /return importFile\(bank, file, undefined, returnFocusTo\)/.test(ioSrc),
     'importFlow 把入口触发元素传给 importFile（文件选择 await 后不丢焦点）');
   ok(/function importFile\(bank, file, kind, returnFocusTo\)/.test(ioSrc) && /commitImport\(bank, result, source, returnFocusTo\)/.test(ioSrc),

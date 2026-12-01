@@ -20,15 +20,18 @@
       '><i style="width:' + (pct || 0) + '%"></i></div>';
   }
 
-  /** 选项渲染（可访问性：radio/checkbox 语义 + 键盘可达；作答后禁用） */
+  /** 选项渲染（可访问性：radio/checkbox 语义 + roving tabindex；作答后禁用） */
   function optionHtml(letter, text, state) {
     const cls = ['option'];
     if (state.selected) cls.push('selected');
     if (state.correct) cls.push('correct');
     if (state.wrong) cls.push('wrong');
     const role = state.multi ? 'checkbox' : 'radio';
+    // Q-M20：同一组内只有一个可 Tab 聚焦点（roving）；默认 true 保持旧调用方行为
+    const tabbable = !state.disabled && state.roving !== false;
     return '<div class="' + cls.join(' ') + '" role="' + role + '"' +
-      ' tabindex="' + (state.disabled ? '-1' : '0') + '"' +
+      ' tabindex="' + (tabbable ? '0' : '-1') + '"' +
+      ' data-option="1"' +
       ' aria-checked="' + (state.selected ? 'true' : 'false') + '"' +
       (state.disabled ? ' aria-disabled="true"' : '') +
       ' data-action="' + (state.multi ? 'toggle' : 'pick') +
@@ -100,12 +103,14 @@
 
     if (q.type === 'judge') {
       const correctBool = result ? QB.parseBoolean(result.correctAnswer) : null;
-      html += '<div class="options">';
-      JUDGE_OPTIONS.forEach((o) => {
+      const roveIdx = Math.max(0, JUDGE_OPTIONS.findIndex((o) => userAns === o.value || String(userAns) === String(o.value)));
+      html += '<div class="options" role="radiogroup" aria-label="选项">';
+      JUDGE_OPTIONS.forEach((o, i) => {
         const selected = userAns === o.value || String(userAns) === String(o.value);
         html += optionHtml(o.letter, o.text, {
           value: o.value,
           selected: selected,
+          roving: i === roveIdx,
           childAttr: childAttr(childIndex),
           disabled: answeredLocked,
           correct: answered && correctBool !== null && o.value === correctBool,
@@ -119,14 +124,19 @@
     if (q.type === 'single' || q.type === 'multi' || q.type === 'indefinite') {
       const correctSet = result ? QB.normalizeLetters(result.correctAnswer) : '';
       const selectedArr = Array.isArray(userAns) ? userAns : (userAns ? [String(userAns)] : []);
-      html += '<div class="options">';
-      (q.options || []).forEach((o) => {
+      const opts = q.options || [];
+      const roveIdx = Math.max(0, opts.findIndex((o) => selectedArr.indexOf(o.letter) >= 0));
+      const isMulti = q.type === 'multi' || q.type === 'indefinite';
+      html += '<div class="options" role="radiogroup" aria-label="选项"' +
+        (isMulti ? ' aria-multiselectable="true"' : '') + '>';
+      opts.forEach((o, i) => {
         const isSel = selectedArr.indexOf(o.letter) >= 0;
         const isCorrect = answered && correctSet.indexOf(o.letter) >= 0;
         html += optionHtml(o.letter, o.text, {
           value: o.letter,
-          multi: q.type === 'multi' || q.type === 'indefinite',
+          multi: isMulti,
           selected: isSel,
+          roving: i === roveIdx,
           childAttr: childAttr(childIndex),
           disabled: answeredLocked,
           correct: isCorrect,
@@ -291,7 +301,7 @@
       left.push('<button class="btn btn-ghost" data-action="next"' + (engine.isLastQuestion() ? ' disabled' : '') + '>下一题</button>');
       end = '<button class="btn btn-danger" data-action="finish-exam">交卷</button>';
     } else if (answered) {
-      left.push('<button class="btn" data-action="next">' + (engine.isLastQuestion() ? '查看结果' : '下一题') + '</button>');
+      left.push('<button class="btn" id="quiz-next" data-action="next">' + (engine.isLastQuestion() ? '查看结果' : '下一题') + '</button>');
       left.push('<button class="btn btn-ghost" data-action="prev"' + (engine.currentIndex === 0 ? ' disabled' : '') + '>上一题</button>');
       end = '<button class="btn btn-ghost" data-action="finish-exam">结束练习</button>';
     } else {

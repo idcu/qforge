@@ -138,6 +138,50 @@
     await recordGraded(q, r);
     QB.ProgressSaver.saveDebounced(State.bankId, engine);
     render();
+    focusAfterAnswer();
+  }
+
+  /* ---------------- Q-M20 选项组键盘与焦点 ---------------- */
+
+  /** 焦点所在选项组（role=radiogroup）；非选项返回 null */
+  function optionGroupOf(t) {
+    if (!t) return null;
+    if (typeof t.closest === 'function') {
+      const g = t.closest('[role="radiogroup"]');
+      if (g) return g;
+    }
+    return null;
+  }
+
+  /** 事件目标是否在选项组内（或本身就是选项） */
+  function isOptionTarget(t) {
+    if (!t) return false;
+    if (optionGroupOf(t)) return true;
+    if (typeof t.getAttribute === 'function') {
+      const role = t.getAttribute('role');
+      return role === 'radio' || role === 'checkbox' || t.getAttribute('data-option') !== null;
+    }
+    return false;
+  }
+
+  /** 组内 roving 焦点移动 */
+  function moveOptionFocus(t, dir) {
+    const g = optionGroupOf(t);
+    if (!g || typeof g.querySelectorAll !== 'function') return false;
+    const opts = Array.prototype.slice.call(g.querySelectorAll('[data-option]'));
+    const i = opts.indexOf(t);
+    if (i < 0) return false;
+    const next = opts[(i + dir + opts.length) % opts.length];
+    if (next && typeof next.focus === 'function') { next.focus(); return true; }
+    return false;
+  }
+
+  /** 作答后焦点移到「下一题」（id=quiz-next） */
+  function focusAfterAnswer() {
+    const doc = (typeof document !== 'undefined') ? document : (global && global.document);
+    if (!doc || typeof doc.getElementById !== 'function') return;
+    const el = doc.getElementById('quiz-next');
+    if (el && typeof el.focus === 'function') el.focus();
   }
 
   async function finishQuiz() {
@@ -351,6 +395,12 @@
     const engine = State.engine;
     const q = engine.getCurrentQuestion();
     if (!q) return;
+    // Q-M20：焦点在选项组内时方向键只移动组内焦点，不再劫持为翻题
+    if (isOptionTarget(e.target) && /^Arrow(Left|Right|Up|Down)$/.test(e.key)) {
+      moveOptionFocus(e.target, (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 1);
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'ArrowRight') {
       if (engine.isLastQuestion()) return;
       engine.nextQuestion(); QB.ProgressSaver.saveDebounced(State.bankId, engine); render(); e.preventDefault();

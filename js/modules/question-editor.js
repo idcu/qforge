@@ -10,10 +10,7 @@
   const QB = (global.QB = global.QB || {});
   const UI = QB.UIRenderer;
   const esc = QB.Helpers.escapeHtml;
-
-
   /* ---------------- 数据操作（薄封装 Repo） ---------------- */
-
   /**
    * T10：IDB 模式下题目写是异步入队，编辑保存后必须确认落盘；
    * 失败时 flush() reject，调用方（编辑器保存流程）可捕获并提示。
@@ -23,7 +20,6 @@
       await QB.Storage.flush();
     }
   }
-
   async function create(bankId, question) {
     const res = await QB.DB.questions.create(bankId, question);
     await confirmPersisted();
@@ -49,13 +45,10 @@
     await confirmPersisted();
     return res;
   }
-
   /* ---------------- 图片插入（浏览器 DOM，不进 harness） ---------------- */
-
   const IMG_TARGETS = 'textarea[data-qe="question"],textarea[data-qe="analysis"],textarea[data-qe="essay"],input[data-qe="option"]';
   const JPEG_MAX_EDGE = 1600;
   const JPEG_QUALITY = 0.82;
-
   function loadImageObject(file) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
@@ -65,7 +58,6 @@
       img.src = url;
     });
   }
-
   /** 图片文件 → 资产 id。JPEG 超边压缩；其余格式（png/gif/webp/svg）原样保留透明/动画 */
   async function fileToAsset(file) {
     if (!file || !/^image\//.test(file.type || '')) throw new Error('请选择图片文件');
@@ -84,7 +76,6 @@
     }
     return QB.Assets.put(new Uint8Array(await file.arrayBuffer()), file.type || 'image/png');
   }
-
   function insertAtCursor(el, snippet) {
     const start = el.selectionStart != null ? el.selectionStart : el.value.length;
     const end = el.selectionEnd != null ? el.selectionEnd : el.value.length;
@@ -94,11 +85,8 @@
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.focus();
   }
-
   /* ---------------- 题目编辑表单 ---------------- */
-
   const DIFF_OPTS = [0, 1, 2, 3, 4, 5];
-
   function typeOptions(cur) {
     // M1：材料题（material）仅支持 JSON 导入/做题，嵌套编辑器在 M3 开放
     return QB.CONFIG.TYPES.filter((t) => t !== 'material').map((t) =>
@@ -109,7 +97,6 @@
       '<option value="' + d + '"' + (Number(cur) === d ? ' selected' : '') + '>' +
       (d === 0 ? '未设置' : d + ' · ' + QB.difficultyLabel(d)) + '</option>').join('');
   }
-
   /**
    * 批注字段（C012，纯本地）：普通题与材料题编辑器共用同一实现。
    * 后端模式禁用：服务端 schema 与 wire 白名单无该字段，禁用避免「看起来存了但重启后丢失」。
@@ -128,20 +115,17 @@
       '>' + esc(q && q.annotation ? q.annotation : '') + '</textarea>' +
       (api ? '<div class="li-meta">后端模式暂不支持本地批注（服务端无该字段，避免静默丢失）。</div>' : '');
   }
-
   /** 收集批注文本（后端模式返回空：不把本地字段写入服务端） */
   function collectAnnotation(scope, prefix) {
     if (QB.DB && QB.DB.backend === 'api') return '';
     const el = scope.querySelector('[data-' + (prefix || 'qe') + '="annotation"]');
     return el ? el.value : '';
   }
-
   /** 按题型渲染「作答与答案」编辑区（core；data-qe 前缀，供普通题表单使用） */
   function answerSectionCore(q) {
     q = q || {};
     const type = q.type || 'single';
     const opts = (q.options && q.options.length ? q.options : [{ letter: 'A', text: '' }, { letter: 'B', text: '' }]);
-
     if (type === 'judge') {
       const v = q.answer === '错误' ? '错误' : '正确';
       return '<label class="qe-label">正确答案</label>' +
@@ -185,7 +169,6 @@
     return '<label class="qe-label">参考答案（简答题不自动判分，练习时自评）</label>' +
       '<textarea data-qe="essay" rows="3" placeholder="参考答案文本">' + esc(q.reference_answer || '') + '</textarea>';
   }
-
   /**
    * 作答区渲染（可指定 data 属性前缀）。
    * 普通题用默认 'qe'；材料题子问题用 'cc'，使同一套控件在不同作用域内可独立查询，
@@ -195,7 +178,6 @@
     const html = answerSectionCore(q || {});
     return prefix && prefix !== 'qe' ? html.split('data-qe=').join('data-' + prefix + '=') : html;
   }
-
   /**
    * 纯函数：由表单字段值构建标准题目并校验（不依赖 DOM，便于测试）
    * @param {string} type
@@ -213,7 +195,6 @@
       difficulty: QB.Adapters.normalizeDifficulty(fv.difficulty),
       tags: QB.Adapters.normalizeTags(fv.tags || [])
     };
-
     if (type === 'judge') {
       question.options = [];
       question.answer = fv.judgeAnswer === '错误' ? '错误' : '正确';
@@ -249,7 +230,6 @@
     }
     return { question: question, errors: validate(question) };
   }
-
   /** 从指定作用域收集「作答与答案」字段（prefix：qe=普通题，cc=材料小问） */
   function collectAnswer(scope, type, prefix) {
     const p = prefix || 'qe';
@@ -276,7 +256,6 @@
     }
     return { essayRef: one('essay') };
   }
-
   /** 从表单收集题目对象 */
   function collectForm(modal, type) {
     const val = (sel) => { const el = modal.querySelector(sel); return el ? el.value : ''; };
@@ -292,7 +271,6 @@
     if (annotation) q.annotation = annotation;
     return q;
   }
-
   /**
    * C026：保存前的单库批注总量预检。
    * 仅在「本次保存带非空批注」时读取全库题目（无批注的保存零额外 I/O）；
@@ -313,7 +291,6 @@
     if (check.ok) return '';
     return QB.Annotation.overflowText(check, '请删减已有题目批注后重试；本次保存未写入。');
   }
-
   /**
    * 删除第 idx 个选项后重映射答案字母（L-07）。
    * 字母是按行位置生成的（A、B、C…），所以删掉一项后：被删的那项从答案里移除，
@@ -332,7 +309,6 @@
       .map((l) => (l > removed ? String.fromCharCode(l.charCodeAt(0) - 1) : l))
       .join('');
   }
-
   /**
    * 选项/空位增删的公共实现（普通题与材料小问共用）：
    * 在 draft 上执行增删，返回是否发生了变化；调用方负责重渲染作用域。
@@ -372,7 +348,6 @@
     }
     return true;
   }
-
   /** 校验，返回错误信息数组（空数组=通过） */
   function validate(q) {
     const errs = [];
@@ -384,7 +359,6 @@
     if (q.type === 'fill' && !(q.blanks || []).length) errs.push('至少需要 1 个填空答案');
     return errs;
   }
-
   /**
    * 是否允许在编辑器中打开编辑。
    * M3 起材料题有专用嵌套编辑器，所有已知题型均可编辑；仍返回 false 仅用于空对象防御。
@@ -392,12 +366,10 @@
   function canEditQuestion(q) {
     return !!q && !!q.type;
   }
-
   /** 是否材料题（管理器据此路由到专用编辑器） */
   function isMaterialQuestion(q) {
     return !!q && q.type === 'material';
   }
-
   /**
    * 纯函数：构建材料题子问题（清理继承字段：分类/难度/标签由父题统一持有）
    * @returns {{question:Object, errors:string[]}}
@@ -414,7 +386,6 @@
     q.score = score > 0 ? score : 0;
     return { question: q, errors: r.errors };
   }
-
   /**
    * 纯函数：构建材料题（父题 + 子问题）并校验。
    * 约定（SPEC-material §2.1）：分类/难度/标签/解析归父题；子问题不携带分类/难度/标签；
@@ -460,12 +431,6 @@
     });
     return { question: question, errors: errors };
   }
-
-  function childTypeOptions(cur) {
-    return QB.CONFIG.TYPES.filter((t) => t !== 'material').map((t) =>
-      '<option value="' + t + '"' + (cur === t ? ' selected' : '') + '>' + QB.typeLabel(t) + '</option>').join('');
-  }
-
   /** 新建一个空的子问题（选项/空位字段由 answerSection 默认渲染） */
   function blankChild(type) {
     return buildChildQuestion(type || 'single', {
@@ -474,13 +439,12 @@
       blankRows: [{ answer: '', accept: [] }], essayRef: ''
     }).question;
   }
-
   /** 子问题卡片（data-cc 前缀，作用域内独立） */
   function childCardBody(c, i) {
     const score = QB.normalizeChildScore(c.score);
     return '<div class="me-child" data-cc-card="' + i + '">' +
       '<div class="me-child-head"><b>小问 ' + (i + 1) + '</b>' +
-      '<select data-cc="type">' + childTypeOptions(c.type) + '</select>' +
+      '<select data-cc="type">' + typeOptions(c.type) + '</select>' +
       '<label class="me-score-label">分值<input type="number" class="me-score" data-cc="score" min="1" max="100" value="' + (score || '') + '" placeholder="默认 10" /></label>' +
       '<button type="button" class="btn btn-sm btn-ghost btn-danger-text" data-cc="del-child">删除小问</button></div>' +
       '<label class="qe-label">小问题干</label><textarea data-cc="question" rows="2" placeholder="小问题干（填空用 ____ 表示空位）">' + esc(c.question || '') + '</textarea>' +
@@ -488,7 +452,6 @@
       '<label class="qe-label">小问解析（可选）</label><textarea data-cc="analysis" rows="2">' + esc(c.analysis || '') + '</textarea>' +
       '</div>';
   }
-
   /** 材料题编辑器 HTML（纯构建，可测试） */
   function materialEditorBody(q) {
     q = q || {};
@@ -513,7 +476,6 @@
       '<div class="modal-actions"><button class="btn btn-ghost" data-me="cancel">取消</button>' +
       '<button class="btn" data-me="save">保存</button></div>';
   }
-
   /**
    * 材料题嵌套编辑器（M3）
    * @param {Object} bank
@@ -527,7 +489,6 @@
       children: [blankChild('single'), blankChild('judge')]
     };
     let children = q.children && q.children.length ? q.children.map((c) => JSON.parse(JSON.stringify(c))) : [blankChild('single'), blankChild('judge')];
-
     UI.openModal(materialEditorBody(q), (modal) => {
       const box = modal.querySelector('[data-me="children"]');
       const errBox = modal.querySelector('[data-me="err"]');
@@ -546,7 +507,6 @@
         return children;
       };
       const renderChildren = () => { box.innerHTML = children.map((c, i) => childCardBody(c, i)).join(''); };
-
       modal.addEventListener('change', (e) => {
         const sel = e.target.closest('[data-cc="type"]');
         if (!sel) return;
@@ -562,7 +522,6 @@
         children[idx] = Object.assign(blankChild(sel.value), common);
         renderChildren();
       });
-
       modal.addEventListener('click', (e) => {
         const addChild = e.target.closest('[data-me="add-child"]');
         const delChild = e.target.closest('[data-cc="del-child"]');
@@ -591,7 +550,6 @@
           answerBox.innerHTML = answerSection(draft, 'cc');
         }
       });
-
       // 图片插入：最近聚焦的材料/题干/小问文本框
       let lastEditable = modal.querySelector('[data-me="material"]');
       modal.addEventListener('focusin', (e) => {
@@ -620,7 +578,6 @@
         input.click();
         document.body.removeChild(input);
       };
-
       modal.querySelector('[data-me="cancel"]').onclick = () => done();
       const saveBtn = modal.querySelector('[data-me="save"]');
       saveBtn.onclick = async () => {
@@ -657,7 +614,6 @@
       };
     });
   }
-
   /**
    * 普通题编辑表单 HTML（纯构建，可测试）。
    * @param {Object} q 题目（空对象=新增）
@@ -683,7 +639,6 @@
       '<div class="modal-actions"><button class="btn btn-ghost" data-qe="cancel">取消</button>' +
       '<button class="btn" data-qe="save">保存</button></div>';
   }
-
   /**
    * 打开题目编辑器
    * @param {Object} bank 题库
@@ -694,14 +649,11 @@
     const done = () => { if (typeof onSaved === 'function') onSaved(); else UI.closeModal(); };
     const q = existing ? JSON.parse(JSON.stringify(existing)) : { type: 'single', options: [{ letter: 'A', text: '' }, { letter: 'B', text: '' }], difficulty: 0, tags: [] };
     let curType = q.type;
-
     const body = () => editorBody(q, !!existing);
-
     UI.openModal(body(), (modal) => {
       const answerbox = modal.querySelector('[data-qe="answerbox"]');
       const errBox = modal.querySelector('[data-qe="err"]');
       let saving = false;
-
       modal.querySelector('[data-qe="type"]').addEventListener('change', (e) => {
         // 切换题型：保留题干/解析/分类/难度/标签，重建答案区（旧答案在新题型下无意义）
         const draft = collectForm(modal, curType);
@@ -713,7 +665,6 @@
         draft.reference_answer = '';
         answerbox.innerHTML = answerSection(draft);
       });
-
       // 选项 / 空位的增删（事件委托，公共实现）
       answerbox.addEventListener('click', (e) => {
         const draft = collectForm(modal, curType);
@@ -721,7 +672,6 @@
         if (!mutateAnswerList(answerbox, draft, curType, 'qe', e.target)) return;
         answerbox.innerHTML = answerSection(draft, 'qe');
       });
-
       // 图片插入：记录最近聚焦的题干/选项/解析文本框，按钮把占位符插到光标处
       let lastEditable = modal.querySelector('[data-qe="question"]');
       modal.addEventListener('focusin', (e) => {
@@ -750,7 +700,6 @@
         input.click();
         document.body.removeChild(input);
       };
-
       modal.querySelector('[data-qe="cancel"]').onclick = () => done();
       const saveBtn = modal.querySelector('[data-qe="save"]');
       saveBtn.onclick = async () => {
@@ -781,7 +730,6 @@
       };
     });
   }
-
   QB.QuestionEditor = {
     create, update, remove, insertMany, removeMany,
     buildQuestion, buildChildQuestion, buildMaterialQuestion,

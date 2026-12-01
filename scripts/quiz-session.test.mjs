@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 答题会话与考试计时器边界（P2-07）
  *
  * 覆盖两条「静默失效」：
@@ -168,9 +168,42 @@ section('L-14 答题会话接线：后台到期自动交卷并给出可见文案
   eq(rejections.length, 0, '自动交卷过程无非受控 Promise 拒绝');
 }
 
+section('Q-M20 选项组内方向键只移动焦点、不翻题');
+{
+  const q1 = makeQ('single', 'A');
+  const q2 = makeQ('single', 'A');
+  const e = new QB.QuizEngine();
+  e.loadQuestions([q1, q2], 'mixed', { shuffleOptions: false });
+  e.mode = 'practice';
+  State.engine = e;
+
+  const focused = [];
+  const prevented = [];
+  const group = { querySelectorAll() { return [optA, optB]; } };
+  const optA = {
+    focus() { focused.push('A'); },
+    getAttribute(k) { return k === 'role' ? 'radio' : (k === 'data-option' ? '1' : null); },
+    closest(sel) { return sel === '[role="radiogroup"]' ? group : null; }
+  };
+  const optB = { focus() { focused.push('B'); } };
+
+  QB.QuizSession.handleQuizKey({ key: 'ArrowRight', target: optA, preventDefault() { prevented.push(1); } });
+  eq(focused.join(','), 'B', 'ArrowRight：焦点移到组内下一个选项');
+  eq(prevented.length, 1, '方向键在选项组内被消费（preventDefault）');
+  eq(e.currentIndex, 0, '不翻题（当前仍第 1 题）');
+
+  QB.QuizSession.handleQuizKey({ key: 'ArrowUp', target: optA, preventDefault() {} });
+  eq(focused.join(','), 'B,B', 'ArrowUp：从首个选项向前循环到组内最后一个');
+
+  // 组内焦点、非方向键：不改变翻题行为
+  QB.QuizSession.handleQuizKey({ key: 'ArrowRight', target: null, preventDefault() {} });
+  eq(e.currentIndex, 1, '组外焦点：ArrowRight 仍翻到下一题');
+}
+
 console.log('\n通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {
   console.log('失败项：');
   failures.forEach((f) => console.log('  - ' + f));
 }
 process.exitCode = failures.length ? 1 : 0;
+

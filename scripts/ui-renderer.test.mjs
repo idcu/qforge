@@ -150,6 +150,17 @@ section('答题界面：题干渲染（回归：非材料题曾看不到题干�
   const h3 = UI.renderQuiz(mkEngine(mat), {});
   ok(h3.indexOf('共享材料MNO') >= 0, '材料题：共享材料可见');
   ok(h3.indexOf('小问题干PQR') >= 0, '材料题：小问题干可见');
+
+  // Q-M20：选项组可访问性（radiogroup + roving tabindex）
+  ok(h1.indexOf('role="radiogroup"') >= 0, '选项列表有 radiogroup 容器');
+  eq((h1.match(/data-option="1"/g) || []).length, 4, '四个选项都带 data-option');
+  eq((h1.match(/role="radio"/g) || []).length, 4, '单选：选项 role=radio');
+  eq((h1.match(/tabindex="0"/g) || []).length, 1, 'roving：组内只有 1 个 tabindex=0');
+  eq((h1.match(/tabindex="-1"/g) || []).length, 3, 'roving：其余选项 tabindex=-1');
+  const hMulti = UI.renderQuiz(mkEngine({ type: 'multi', question: '多选', options: ['甲', '乙'], answer: 'A' }), {});
+  ok(hMulti.indexOf('aria-multiselectable="true"') >= 0, '多选：radiogroup 标注 aria-multiselectable');
+  eq((hMulti.match(/role="checkbox"/g) || []).length, 2, '多选：选项 role=checkbox');
+  eq((UI.renderQuiz(mkEngine(judge), {}).match(/tabindex="0"/g) || []).length, 1, '判断题：roving 唯一可聚焦');
 }
 
 section('答题卡：状态类与图例（正确/错误/已答/未答/待自评）');
@@ -845,6 +856,53 @@ section('缺陷③：有预测数据时 renderStats 仍保留 FSRS 个性化入�
     '有预测数据时仍渲染 FSRS 个性化参数卡与训练入口（红：旧实现被 forecast 分支覆盖）');
   ok(html.indexOf('复习调度（FSRS）') >= 0 && html.indexOf('data-action="review-settings"') >= 0,
     '有预测数据时预测卡与「调整复习设置」入口同时在（两张卡不互斥）');
+}
+
+section('Q-H05：嵌套弹窗分层（父层 DOM 与 onClose 不被覆盖）');
+{
+  const savedDoc = globalThis.document;
+  const layers = [];
+  const mkEl = () => ({
+    className: '', innerHTML: '', hidden: false, offsetParent: null, parentNode: null,
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    setAttribute() {}, removeAttribute() {}, focus() {},
+    contains() { return false; }
+  });
+  const root = {
+    hidden: true, onkeydown: null,
+    get innerHTML() { return layers.map((el) => el.innerHTML).join(''); },
+    set innerHTML(v) { layers.length = 0; },
+    appendChild(el) { el.parentNode = root; layers.push(el); return el; },
+    removeChild(el) { const i = layers.indexOf(el); if (i >= 0) layers.splice(i, 1); el.parentNode = null; return el; },
+    querySelector(sel) { return sel === '.modal' ? (layers[layers.length - 1] || null) : null; },
+    setAttribute() {}, removeAttribute() {}
+  };
+  globalThis.document = {
+    createElement() { return mkEl(); },
+    getElementById(id) { return id === 'modal-root' ? root : null; },
+    activeElement: null,
+    body: { contains() { return false; } }
+  };
+  const closed = [];
+  try {
+    UI.openModal('<h3>父弹窗</h3>', null, () => closed.push('parent'));
+    UI.openModal('<h3>子弹窗</h3>', null, () => closed.push('child'));
+    eq(closed.length, 0, '嵌套打开时父层 onClose 不被覆盖触发（旧单槽会立即丢钩子）');
+    eq(layers.length, 2, '嵌套 openModal 压入两层（父层 DOM 未被销毁）');
+    ok(layers[0].innerHTML.indexOf('父弹窗') >= 0, '父层内容仍在（不重建 innerHTML）');
+    eq(layers[0].hidden, true, '父层被隐藏但保留在栈中');
+    UI.closeModal();
+    eq(closed.join(','), 'child', 'closeModal 只触发最上层的 onClose');
+    eq(layers.length, 1, '关闭子层后父层仍在栈中');
+    eq(layers[0].hidden, false, '父层重新可见');
+    eq(root.hidden, false, '父层可见时 modal-root 不隐藏');
+    UI.closeModal();
+    eq(closed.join(','), 'child,parent', '关闭父层触发其 onClose（父 Promise 可 settle）');
+    eq(root.hidden, true, '栈空后 modal-root 隐藏');
+  } finally {
+    globalThis.document = savedDoc;
+  }
 }
 
 console.log('\n================ 汇总 ================');

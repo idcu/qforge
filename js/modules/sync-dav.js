@@ -21,27 +21,21 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const FILE_NAME = 'qforge-backup-latest.bin';
   const OK_STATUS = [200, 201, 204];
-
   /* ---------------- C027 密码加密（Web Crypto，零依赖） ---------------- */
-
   const SECRET_DB = 'qforge-secrets';
   const SECRET_STORE = 'keys';
   const SECRET_KEY_ID = 'dav';
   let sessionKey = null;          // CryptoKey（不可导出）；IndexedDB 不可用时仅存在内存
   let sessionKeyPersistent = false;
-
   function subtle() {
     const c = global.crypto || (typeof crypto !== 'undefined' ? crypto : null);
     return c && c.subtle && typeof c.subtle.encrypt === 'function' ? c : null;
   }
-
   // Base64 唯一实现见 js/utils/base64.js（与分享页/分享码共用，禁止本地再复制一份）
   function bytesToBase64(bytes) { return QB.Base64.encodeBytes(bytes); }
   function base64ToBytes(text) { return QB.Base64.decodeToBytes(text); }
-
   function idbOpen() {
     return new Promise((resolve) => {
       if (typeof indexedDB === 'undefined' || !indexedDB) return resolve(null);
@@ -78,7 +72,6 @@
       } catch (e) { resolve(false); }
     });
   }
-
   /**
    * 取密钥：优先 IndexedDB 持久密钥；缺失且 create=true 时生成不可导出 AES-GCM key。
    * IndexedDB 不可用 → 生成仅内存会话密钥（仍加密，但不跨刷新）。
@@ -97,7 +90,6 @@
     if (key) sessionKey = key;
     return key;
   }
-
   /** 加密密码；返回 {enc, error}。crypto 不可用时不落盘（enc=null）。 */
   async function encryptPass(pass) {
     const c = subtle();
@@ -112,7 +104,6 @@
       return { enc: null, error: '密码加密失败：' + (e && e.message ? e.message : '未知错误') };
     }
   }
-
   /** 解密密码；失败返回 {pass:'', error}（调用方必须展示 error，不能静默当空密码）。 */
   async function decryptPass(enc) {
     const c = subtle();
@@ -129,9 +120,7 @@
       return { pass: '', error: '密码解密失败（密文损坏或密钥已变），请重新输入' };
     }
   }
-
   /* ---------------- 配置读写 ---------------- */
-
   /** 同步读取元数据（不含明文密码）：UI 展示 / 上传后记录 lastAt 用 */
   function getConfig() {
     const raw = QB.Storage.get(QB.KEYS.metaDav, null);
@@ -147,7 +136,6 @@
       v: raw.v || 1
     };
   }
-
   /**
    * 异步读取完整配置（含解密后的密码）。
    * 旧明文配置会就地迁移为 v2 密文；迁移失败/无密钥时返回 `passError`（调用方必须展示）。
@@ -203,7 +191,6 @@
     }
     return out;
   }
-
   /**
    * 保存配置（异步：密码先加密再落盘）。
    * `pass` 是字符串时按新值处理（空串=清除密文）；缺省 `pass` 字段时保留已存密文（仅更新 lastAt 等元数据）。
@@ -245,7 +232,6 @@
     });
   }
   function clearConfig() { QB.Storage.remove(QB.KEYS.metaDav); }
-
   /** 校验并返回 {url, user, pass}；不合法抛错。cfg 应来自 loadConfig()（含解密后的 pass） */
   function validateConfig(cfg) {
     cfg = cfg || {};
@@ -257,13 +243,11 @@
     if (!cfg.pass) throw new Error('请填写 WebDAV 密码/应用密码');
     return { url: targetUrl(cfg.baseUrl), user: cfg.user, pass: cfg.pass };
   }
-
   /** 目录 → 对象完整 URL（固定文件名；无尾斜杠自动补） */
   function targetUrl(baseUrl) {
     const base = /\/$/.test(baseUrl) ? baseUrl : baseUrl + '/';
     return new URL(FILE_NAME, base).href;
   }
-
   /** UTF-8 安全的 Basic 认证头（中文账号/应用密码不能直接 btoa，会抛 InvalidCharacterError） */
   function base64Utf8(text) {
     if (typeof TextEncoder !== 'undefined') {
@@ -275,27 +259,21 @@
     }
     return Buffer.from(String(text), 'utf-8').toString('base64');
   }
-
   function authHeader(user, pass) {
     return 'Basic ' + base64Utf8(user + ':' + pass);
   }
-
   function defaultFetch() {
     if (typeof fetch !== 'function') throw new Error('当前环境不支持 fetch');
     return fetch;
   }
-
   /* ---------------- 超时 / 冲突（P1-11） ---------------- */
-
   const DEFAULT_TIMEOUT_MS = 30000;
-
   /** 超时统一错误（可识别 code，调用方不必解析文案） */
   function timeoutError(ms) {
     const e = new Error('WebDAV 请求超时（' + Math.max(1, Math.round(ms / 1000)) + ' 秒），已中止');
     e.code = 'DAV_TIMEOUT';
     return e;
   }
-
   /**
    * 带超时与中止的 fetch 封装：黑洞网络/无响应的 WebDAV 服务不能永久挂起上传/下载。
    * timeout<=0 或环境无 AbortController 时退化为普通请求（老浏览器不阻断功能）。
@@ -314,14 +292,12 @@
       clearTimeout(timer);
     }
   }
-
   function headerOf(res, name) {
     const h = res && res.headers;
     if (!h) return '';
     if (typeof h.get === 'function') return h.get(name) || '';
     return h[name] || h[name.toLowerCase()] || '';
   }
-
   /**
    * 上传前远端变更检测（D-2C-2）：HEAD 取 ETag / Last-Modified / Content-Length。
    * - 有 ETag：与上次上传记录的 lastEtag 比较（本机从未上传过则不判冲突）。
@@ -355,7 +331,6 @@
       return { supported: false, error: e };
     }
   }
-
   /** 远端相对本机上次上传是否已变更；返回原因文案或 null */
   function conflictOf(remote, cfg) {
     if (!remote || !remote.supported || !remote.exists) return null;
@@ -374,19 +349,16 @@
     }
     return null;
   }
-
   /** UTF-8 字节数（中文 3 字节）：WebDAV 显示的 KB 与实际上传字节数必须一致 */
   function utf8Length(text) {
     if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length;
     return encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, 'x').length;
   }
-
   function conflictError(reason) {
     const e = new Error('上传已取消：' + reason + '。确认要覆盖云端备份时请选择「仍要上传」。');
     e.code = 'DAV_CONFLICT';
     return e;
   }
-
   /**
    * 上传当前全量备份（P1-11：上传前检测远端变更、请求可超时中止）
    * @param {{config?:Object, fetch?:Function, timeout?:number, force?:boolean}} [opts]
@@ -444,8 +416,6 @@
       conflictCheck: conflictCheck, config: saved
     };
   }
-
-
   /**
    * 下载云端备份并解析（不直接恢复，交给 Backup.confirmRestore 让用户选覆盖/合并）
    * @returns {Promise<{backup:Object, assets:Array, source:string}>}
@@ -472,9 +442,7 @@
     parsed.source = checked.url;
     return parsed;
   }
-
   /* ---------------- 浏览器设置弹窗 ---------------- */
-
   async function openFlow() {
     const cfg = await loadConfig();
     const esc = QB.Helpers.escapeHtml;
@@ -558,7 +526,6 @@
       }
     );
   }
-
   QB.SyncDAV = {
     FILE_NAME,
     getConfig, loadConfig, saveConfig, clearConfig, validateConfig, targetUrl, authHeader,

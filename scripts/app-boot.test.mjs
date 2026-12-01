@@ -1,4 +1,4 @@
-/**
+﻿/**
  * app.js 运行时覆盖（C021）——Node + 最小 DOM 垫片，驱动 8 条真实入口路径：
  *   boot / 文件导入 / 文本粘贴（分享回链） / URL 导入 / 拖拽导入 / api 分支 / 导出 / 备份恢复
  *
@@ -98,7 +98,20 @@ async function makeEnv(opts) {
     blobs: [], revoked: []
   };
   const { QB, window } = await createHarness(QB_DIR);
+  // Q-M19：在启动前写入「未来版本」戳，验证版本守卫 + 只读门禁 + 横幅
+  if (o.schemaBlock) {
+    QB.Storage.setSync(QB.KEYS.metaSchema, o.schemaBlock.fromVersion || 8);
+    QB.Storage.forceSync();
+  }
   const dom = createDom({ nullIds: ['toast-wrap'] });
+  // Q-H06：可选注入 navigator.storage.persist 观测点（默认不注入，保持既有启动路径不变）
+  if (o.persist) {
+    stat.persistCalls = 0;
+    dom.navigator.storage = {
+      persisted: async () => false,
+      persist: async () => { stat.persistCalls++; return o.persist === 'granted'; }
+    };
+  }
   // 记录状态栏每一次写入（含写入时刻）：真实定时器护栏据此断言，避免轮询恰好错过某一帧
   if (o.recordStatusWrites) {
     stat.statusWrites = [];
@@ -185,6 +198,18 @@ async function makeEnv(opts) {
     if (o.migrationResult) return o.migrationResult;
     return o.migrationLocked ? { locked: true, migrated: 0 } : { locked: false, migrated: 0 };
   };
+  // Q-M19：模拟版本守卫抛错（真实 currentVersion 守卫由 migrate.test 覆盖）
+  if (o.schemaBlock) {
+    QB.Migration.run = async () => {
+      stat.migration++;
+      const from = o.schemaBlock.fromVersion || 8;
+      const err = new Error(o.schemaBlock.message ||
+        ('数据由更新版本创建（schema v' + from + ' > 当前 v7）：请升级应用后再打开；本次未改动任何数据'));
+      err.code = o.schemaBlock.code || 'SCHEMA_TOO_NEW';
+      err.fromVersion = from;
+      throw err;
+    };
+  }
   // R-18：可控接管等待。等待期间的状态栏采样由测试自己驱动：
   //   - injectNow 提供「注入时钟」，秒数不再取自真实流逝；
   //   - manualInterval 把 app.js 的 waitTimer 换成登记表，测试用 fire() 精确触发每一帧；
@@ -313,6 +338,25 @@ section('boot：空库启动 + 顶栏/主题/SW/迁移接线');
   await waitUntil(() => env.backup > 0);
   eq(env.backup, 1, '备份恢复入口无题库也能打开');
   env.restore();
+}
+
+/* ============================================================
+ * 1.4 Q-H06 持久化存储：启动必须显式申请，被拒要有可见出口
+ * ============================================================ */
+section('Q-H06 持久化存储：启动调用 navigator.storage.persist()，被拒时提示导出备份');
+{
+  const denied = await makeEnv({ persist: 'denied' });
+  await waitUntil(() => denied.persistCalls > 0, 500);
+  eq(denied.persistCalls, 1, '启动申请持久化存储一次（此前从未调用）');
+  ok(toastsText(denied).indexOf('持久化存储') >= 0, '被拒时提示导出备份（不是静默）');
+  eq(rejections.length, 0, '申请失败不产生未处理 rejection');
+  denied.restore();
+
+  const granted = await makeEnv({ persist: 'granted' });
+  await waitUntil(() => granted.persistCalls > 0, 500);
+  eq(granted.persistCalls, 1, '已授权路径同样只申请一次');
+  ok(toastsText(granted).indexOf('持久化存储') < 0, '授权后不产生持久化提示');
+  granted.restore();
 }
 
 /* ============================================================
@@ -1088,8 +1132,93 @@ section('T10：落盘失败有可见出口且同错误去重');
 }
 
 /* ============================================================
+ * Q-M19：schema 异常 → 可启动、只读门禁 + 常驻横幅
+ * ============================================================ */
+section('Q-M19：schema 异常时可启动但全局只读');
+{
+  const attempt = async (fn) => { try { return { ok: true, value: await fn() }; } catch (e) { return { ok: false, error: e }; } };
+  const env = await makeEnv({ schemaBlock: { code: 'SCHEMA_TOO_NEW', fromVersion: 8 } });
+  const doc = env.dom.document;
+  ok(env.booted, 'M19 版本异常时仍完成首屏启动');
+  eq(env.QB.App.State.readOnly && env.QB.App.State.readOnly.code, 'SCHEMA_TOO_NEW', 'State.readOnly 记录原因');
+  eq(env.QB.Storage.readOnly() && env.QB.Storage.readOnly().code, 'SCHEMA_TOO_NEW', 'Storage 门禁已置位');
+  eq(env.QB.Storage.get(env.QB.KEYS.metaSchema), 8, '版本戳保持 8 未被改写');
+  const banner = env.QB.UIRenderer.readOnlyBanner();
+  ok(!!banner, '只读横幅已创建');
+  eq(banner && banner.getAttribute('data-readonly'), '1', '横幅带 data-readonly 标记');
+  ok(env.dom.document.body.children.some((c) => c && c.id === 'readonly-banner'), '横幅已挂到 body');
+  ok(banner && String(banner.textContent).indexOf('只读模式') >= 0, '横幅文案含「只读模式」');
+  ok(banner && String(banner.textContent).indexOf('更新版本') >= 0, '横幅说明数据由更新版本创建');
+  ok(String(doc.getElementById('status-text').textContent || '').indexOf('只读模式') >= 0, '状态栏同步只读');
+  const w = await attempt(() => env.QB.Storage.set('ro:write', 1));
+  eq(w.ok, false, '只读时写入口拒绝');
+  eq(w.error && w.error.code, 'READ_ONLY', '写入口抛 READ_ONLY');
+  eq(env.QB.Storage.get('ro:write'), undefined, '被拒绝的写入未进入缓存');
+  const b = await attempt(() => env.QB.DB.banks.create({ name: '不应创建' }));
+  eq(b.ok, false, '只读时 DB.banks.create 拒绝');
+  eq(b.error && b.error.code, 'READ_ONLY', 'DB 写入透传 READ_ONLY');
+  const list = await env.QB.DB.banks.list();
+  ok(Array.isArray(list), '读路径仍可用（banks.list 返回数组）');
+  env.restore();
+}
+
+section('Q-M21 弹窗打开时答题快捷键不穿透');
+{
+  const env = await makeEnv({});
+  const QB = env.QB;
+  const doc = env.dom.document;
+  const modal = doc.getElementById('modal-root');
+  ok(!!modal, 'modal-root 存在（前置）');
+  const calls = [];
+  const orig = QB.QuizSession.handleQuizKey;
+  try {
+    QB.QuizSession.handleQuizKey = (e) => { calls.push(e.key); };
+    QB.App.State.view = 'quiz';
+    QB.App.State.engine = { getCurrentQuestion: () => ({ type: 'single' }) };
+
+    modal.hidden = false; // 弹窗打开
+    doc.fire('keydown', { key: 'Enter', target: doc.body });
+    doc.fire('keydown', { key: '1', target: doc.body });
+    doc.fire('keydown', { key: 'ArrowRight', target: doc.body });
+    doc.fire('keydown', { key: 'ArrowLeft', target: doc.body });
+    eq(calls.length, 0, '弹窗打开：Enter/1–8/←→ 均不触发答题快捷键');
+
+    modal.hidden = true;
+    doc.fire('keydown', { key: 'Enter', target: doc.body });
+    eq(calls.length, 1, '弹窗关闭后快捷键恢复');
+
+    doc.fire('keydown', { key: '1', target: { tagName: 'INPUT' } });
+    eq(calls.length, 1, '输入框内按键不触发');
+    doc.fire('keydown', { key: '1', target: { tagName: 'DIV', isContentEditable: true } });
+    eq(calls.length, 1, 'contenteditable 内按键不触发');
+  } finally {
+    QB.QuizSession.handleQuizKey = orig;
+    env.restore();
+  }
+}
+/* ============================================================
  * 汇总
  * ============================================================ */
+section('Q-L13 视图/FSRS 作用域统一入口（拒绝未知值）');
+{
+  const env = await makeEnv({});
+  const QB = env.QB;
+  const S = QB.App.State;
+  S.setView('search');
+  eq(S.view, 'search', 'Q-L13 合法视图可切换');
+  S.setView('不存在的视图');
+  eq(S.view, 'search', 'Q-L13 未知视图被拒绝（不把 State 写坏）');
+  const bank = await QB.DB.banks.create({ name: 'L13 作用域库' });
+  S.banks = [bank];
+  S.setFsrsScope('missing-bank-id');
+  eq(S.fsrsScope, null, 'Q-L13 未知库 id 回落全局（不会拿已删库训练）');
+  S.setFsrsScope(bank.id);
+  eq(S.fsrsScope, bank.id, 'Q-L13 现存库 id 生效');
+  S.setFsrsScope(null);
+  eq(S.fsrsScope, null, 'Q-L13 null = 全局');
+  env.restore();
+}
+
 if (rejections.length) {
   failures.push('存在 ' + rejections.length + ' 个未处理 rejection');
 }
@@ -1105,3 +1234,5 @@ if (NEGATIVE) {
   failures.forEach((f) => console.log('  - ' + f));
   process.exitCode = 1;
 }
+
+
