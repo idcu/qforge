@@ -478,6 +478,36 @@ section('#10 srsRecorded 不早于落盘（pagehide 快照可重新收集）');
   eq(QB.SRSStore.collectGraded([{ question: q, result: r }]).length, 0, '置位后不重复收集');
 }
 
+section('Q-M09 fsrsRating 只接受应用层 0–3（越界 fail-loud）');
+{
+  const bank = await QB.DB.banks.create({ name: '评分域' });
+  const raw = [];
+  for (let i = 0; i < 4; i++) {
+    raw.push({
+      type: 'single', question: '评分域题 ' + i,
+      options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }], answer: 'A'
+    });
+  }
+  await QB.DB.questions.insertMany(bank.id, raw, { dedupe: false });
+  const items = (await QB.DB.questions.list(bank.id, {})).items;
+  const before = (await QB.DB.revlog.list()).length;
+  for (let r = 0; r < 4; r++) await QB.SRSStore.grade(bank.id, items[r], r, T0 + r * 1000);
+  const log = (await QB.DB.revlog.list()).slice(before);
+  eq(log.map((e) => e.r).join(','), '1,2,3,4', '应用层 0/1/2/3 → FSRS 1/2/3/4');
+  const after = (await QB.DB.revlog.list()).length;
+  for (const bad of [4, -1, 1.5, NaN, 'x']) {
+    let code = null;
+    try { await QB.SRSStore.grade(bank.id, items[0], bad, T0); } catch (e) { code = e && e.code; }
+    eq(code, 'SRS_RATING_RANGE', '越界评分 ' + String(bad) + ' 抛 SRS_RATING_RANGE');
+  }
+  eq((await QB.DB.revlog.list()).length, after, '越界评分不写评分日志（不产生错档记录）');
+  eq(QB.SRSStore.ratingForResult({ isCorrect: true }), 2, '判对 → 应用层 good(2)');
+  eq(QB.SRSStore.ratingForResult({ isCorrect: false, partial: true }), 1, '少选 → 应用层 hard(1)');
+  eq(QB.SRSStore.ratingForResult({ isCorrect: false }), 0, '判错 → 应用层 again(0)');
+  eq(QB.SRSStore.ratingForResult({ isCorrect: null }), null, '待自评 → null（不入调度）');
+  await QB.SRSStore.clear(bank.id);
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

@@ -27,26 +27,14 @@
       return QB.DB.progress.historyClear(bankId);
     },
 
-    /** 汇总统计 */
+    /** 汇总统计（唯一口径：委托 QB.Statistics.overview，避免两套「平均正确率」定义） */
     async stats(bankId) {
       const records = await QB.DB.progress.historyList(bankId);
       if (!records.length) {
         return { total: 0, avgScore: 0, avgAccuracy: 0, bestScore: 0 };
       }
-      let sumScore = 0;
-      let sumAcc = 0;
-      let best = 0;
-      records.forEach((r) => {
-        sumScore += r.score || 0;
-        sumAcc += r.accuracy || 0;
-        if ((r.score || 0) > best) best = r.score || 0;
-      });
-      return {
-        total: records.length,
-        avgScore: Math.round(sumScore / records.length),
-        avgAccuracy: Math.round(sumAcc / records.length),
-        bestScore: best
-      };
+      const o = QB.Statistics.overview(records);
+      return { total: o.totalQuizzes, avgScore: o.avgScore, avgAccuracy: o.avgAccuracy, bestScore: o.bestScore };
     }
   };
 })(window);

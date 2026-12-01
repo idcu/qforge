@@ -145,14 +145,16 @@
   }
 
   /**
-   * 同日（short-term）稳定度 S′_s：
-   *   G ≥ 2：S·max( e^{w17·(G−3+w18)}·S^{−w19}, 1 )   （同日不降）
-   *   G = 1：S·e^{w17·(G−3+w18)}·S^{−w19}             （可降，不再叠 max）
+   * 同日（short-term）稳定度 S′_s，对齐官方 py-fsrs/fsrs-rs：
+   *   G ≥ 3（good/easy）：S·max( e^{w17·(G−3+w18)}·S^{−w19}, 1 )   （同日不降）
+   *   G ≤ 2（again/hard）：S·e^{w17·(G−3+w18)}·S^{−w19}            （不设下限）
+   * 下限只对 G≥3 生效：旧实现对 G≥2 都叠 max(…,1)，导致同日 hard 与 good 结果完全相同，
+   * hard 的惩罚与 w15 之外的区分度被抹平（Q-M07）。
    */
   function stabilityShortTerm(s, rating, w) {
     w = w || DEFAULT_W;
     const mult = Math.exp(w[17] * (rating - 3 + w[18])) * Math.pow(s, -w[19]);
-    return rating === RATINGS.again ? s * mult : s * Math.max(mult, 1);
+    return rating >= RATINGS.good ? s * Math.max(mult, 1) : s * mult;
   }
 
   /**
@@ -286,12 +288,17 @@
 
   /** 组装公共字段（stability/difficulty 保留全精度，对齐官方） */
   function withFields(prev, now, s, d, addLapse) {
+    const ok = prev && prev.algo === 'fsrs';
+    // Q-L11：历史状态里的 reps/lapses 可能是 NaN（旧版本写入或外部导入）——
+    // 直接 +1 会让 NaN 永久传播，门禁/统计/排序全都读到 NaN。按 0 起算。
+    const reps = ok && Number.isFinite(prev.reps) ? prev.reps : 0;
+    const lapses = ok && Number.isFinite(prev.lapses) ? prev.lapses : 0;
     return {
       algo: 'fsrs',
       stability: s,
       difficulty: d,
-      reps: (prev && prev.algo === 'fsrs' ? prev.reps : 0) + 1,
-      lapses: (prev && prev.algo === 'fsrs' ? prev.lapses : 0) + (addLapse ? 1 : 0),
+      reps: reps + 1,
+      lapses: lapses + (addLapse ? 1 : 0),
       last: now
     };
   }
@@ -332,7 +339,10 @@
     const step = clamp(Math.round(prev.learning.step || 0), 0, steps.length - 1);
     const base = {
       algo: 'fsrs', stability: prev.stability, difficulty: prev.difficulty,
-      reps: prev.reps + 1, lapses: prev.lapses, last: now
+      // Q-L11：reps 可能是 NaN，先归一再 +1（同 withFields）
+      reps: (Number.isFinite(prev.reps) ? prev.reps : 0) + 1,
+      lapses: Number.isFinite(prev.lapses) ? prev.lapses : 0,
+      last: now
     };
     if (r === RATINGS.again) {
       return Object.assign(base, { due: now + steps[0], learning: { step: 0, mode: mode } });
@@ -395,7 +405,11 @@
     }
 
     // 已毕业卡：先更新难度 D，再以新 D 计算稳定度 S（官方顺序）
-    const elapsedDays = prev.last ? Math.max(0, (now - prev.last) / DAY) : 0;
+    // Q-L11：时钟回拨（now < prev.last）时不能把 elapsed 夹成 0——那会被当成「同日复习」
+    // 走短期稳定度，间隔永远长不起来。回拨视为「至少隔了一个自然日」，走长期公式，
+    // 并由 withFields 把 last 重设为当前时间，避免负时间差继续传递。
+    const rawElapsedDays = prev.last ? (now - prev.last) / DAY : 0;
+    const elapsedDays = rawElapsedDays < 0 ? SAME_DAY_LIMIT_DAYS : Math.max(0, rawElapsedDays);
     const retrievability = powerDecay(elapsedDays, prev.stability, w);
     const d = nextDifficulty(prev.difficulty || initDifficulty(r, w), r, w);
     // 同日复习（elapsed < 1 天）走 short-term 稳定度；否则走官方长期公式

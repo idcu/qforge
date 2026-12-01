@@ -34,24 +34,43 @@
     return meta && Array.isArray(meta.w) ? meta.w.slice() : null;
   }
 
+  /** 训练时间点之后追加的条数（Q-M08 满载/重建口径）；无 trainedAt 时按全部日志估算 */
+  function countSince(log, trainedAt) {
+    if (!(trainedAt > 0)) return log.length;
+    let n = 0;
+    for (let i = 0; i < log.length; i++) {
+      const e = log[i];
+      if (e && Number(e.t) > trainedAt) n++;
+    }
+    return n;
+  }
+
   /**
    * 是否需要重训（纯读，不写盘）：距上次训练新增 revlog 条数 ≥ 阈值即建议重训。
    * 供 UI 提示「有新数据可训练」；不改变任何状态、不自动训练。
+   * Q-M08：revlog 是 FIFO（上限 LOG_LIMIT），满载后 logLen 恒等于上限，「长度差」永远为 0；
+   * 日志被清空/重建（logLen < trainedLogLen）同理失真。这两种情况改按 trainedAt 之后的条数判定，
+   * 结果里的 basis 标明本次用的是哪个口径（length|time）。
    * @param {string} [bankId] 作用域（省略=全局）
    * @param {{minNew?:number}} [opts]
-   * @returns {Promise<{retrain:boolean, newCount:number, sinceLen:number, logLen:number, hasWeights:boolean, minNew:number}>}
+   * @returns {Promise<{retrain:boolean, newCount:number, sinceLen:number, logLen:number, hasWeights:boolean, minNew:number, basis:string}>}
    */
   async function shouldRetrain(bankId, opts) {
     opts = opts || {};
     const minNew = opts.minNew == null ? RETRAIN_MIN_NEW : opts.minNew;
     const meta = await getWeightsMeta(bankId);
-    const logLen = (await readLogForScope(bankId)).length;
+    const log = await readLogForScope(bankId);
+    const logLen = log.length;
     const sinceLen = meta && typeof meta.trainedLogLen === 'number' ? meta.trainedLogLen : 0;
-    const newCount = Math.max(0, logLen - sinceLen);
+    // 满载（长度不再增长）或日志比训练点还短（清空/重建）→ 长度差不可用，走时间口径
+    const byTime = logLen >= LOG_LIMIT || logLen < sinceLen;
+    const newCount = byTime
+      ? countSince(log, meta && Number(meta.trainedAt))
+      : Math.max(0, logLen - sinceLen);
     return {
       retrain: newCount >= minNew,
       newCount: newCount, sinceLen: sinceLen, logLen: logLen,
-      hasWeights: !!meta, minNew: minNew
+      hasWeights: !!meta, minNew: minNew, basis: byTime ? 'time' : 'length'
     };
   }
 

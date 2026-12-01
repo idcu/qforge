@@ -260,7 +260,8 @@ if (!QB.Annotation) {
       {},
       { type: 'material', annotation: '😀', children: [{ annotation: '子问题批注不计数' }] } // 4
     ];
-    eq(QB.Annotation.totalBytes(mixed), 10, 'totalBytes 只统计顶层非空批注');
+    const childBytes = QB.Annotation.byteLength('子问题批注不计数');
+    eq(QB.Annotation.totalBytes(mixed), 10 + childBytes, 'totalBytes 统计顶层 + 子问题非空批注（Q-M18）');
     eq(QB.Annotation.totalBytes(null), 0, '空集合 0 字节');
 
     const limit = QB.Annotation.TOTAL_MAX_BYTES;
@@ -353,6 +354,33 @@ if (!QB.Annotation) {
 
     QB.UIRenderer.confirmDialog = prevConfirm;
     QB.UIRenderer = prevUI;
+  }
+
+  /* ================= 9b. Q-M18 子问题批注预算 ================= */
+  section('Q-M18 子问题批注计入总量预算');
+  {
+    const child = (n) => ({ type: 'single', question: '小问' + n, options: [{ letter: 'A', text: '甲' }], answer: 'A' });
+    const mat = { type: 'material', material: '材料', question: '总题干', children: [child(1), child(2)] };
+    mat.annotation = '父批注';
+    mat.children[0].annotation = '子批注一';
+    mat.children[1].annotation = '子批注二';
+    const parentBytes = QB.Annotation.byteLength('父批注');
+    const c1 = QB.Annotation.byteLength('子批注一');
+    const c2 = QB.Annotation.byteLength('子批注二');
+    eq(QB.Annotation.totalBytes([mat]), parentBytes + c1 + c2, '父子批注字节合计');
+    eq(QB.Annotation.totalBytes([{ type: 'single', question: '无批注' }]), 0, '无批注仍为 0');
+
+    const onlyChild = { type: 'material', question: '仅子批注', children: [Object.assign(child(1), { annotation: '子批注一' })] };
+    eq(QB.Annotation.totalBytes([onlyChild]), c1, '仅子问题批注也被统计（旧实现为 0）');
+
+    const chk = QB.Annotation.checkTotal([mat], parentBytes + c1);
+    eq(chk.ok, false, '父子合计超限 → ok=false');
+    eq(chk.bytes, parentBytes + c1 + c2, 'checkTotal.bytes 含子问题');
+    eq(chk.overflow, c2, 'overflow 精确到子问题差额');
+
+    let deep = { type: 'single', question: 'deep', annotation: 'x' };
+    for (let i = 0; i < 10; i++) deep = { type: 'material', question: 'm' + i, children: [deep] };
+    eq(QB.Annotation.totalBytes([deep]), 0, '嵌套超 8 层不再累加（防御异常结构）');
   }
 
   /* ================= 10. 离线断言 ================= */

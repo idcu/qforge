@@ -11,12 +11,25 @@
   'use strict';
   const QB = (global.QB = global.QB || {});
 
+  /* 外部 JSON 的 banks 可能携带 "__proto__" 等自有键；bankId 是按库查找的键，
+     不能把危险键带进归一结果（否则 banks[bankId] 可能命中伪造/继承值）。 */
+  const UNSAFE_KEYS = ['__proto__', 'constructor', 'prototype'];
+  function copyBanks(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach((k) => {
+      if (UNSAFE_KEYS.indexOf(k) >= 0) return;
+      out[k] = raw[k];
+    });
+    return out;
+  }
+
   function normalizeStore(raw) {
     if (!raw || typeof raw !== 'object') return { global: null, banks: {} };
-    if (Array.isArray(raw.w)) return { global: raw, banks: raw.banks && typeof raw.banks === 'object' ? raw.banks : {} };
+    if (Array.isArray(raw.w)) return { global: raw, banks: copyBanks(raw.banks) };
     return {
       global: raw.global && Array.isArray(raw.global.w) ? raw.global : null,
-      banks: raw.banks && typeof raw.banks === 'object' ? raw.banks : {}
+      banks: copyBanks(raw.banks)
     };
   }
 

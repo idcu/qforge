@@ -92,7 +92,9 @@
     const introducedToday = Math.max(0, Number(daily.newIntroduced) || 0);
     const reviewedToday = Math.max(0, Number(daily.reviewsDone) || 0);
     const newCap = Math.max(0, settings.newPerDay - introducedToday);
-    const reviewCap = Math.max(0, settings.reviewPerDay - reviewedToday - learningQs.length);
+    // Q-M10：learning 卡不占复习额度。今日已完成的 learning 步已经计入 reviewsDone，
+    // 旧实现再按本轮 learningQs.length 扣一次 → 到期队列被双重扣减、偏少。
+    const reviewCap = Math.max(0, settings.reviewPerDay - reviewedToday);
     const pickedDue = due.slice(0, reviewCap).map((x) => x.q);
     const pickedNew = fresh.slice(0, newCap);
 

@@ -49,9 +49,27 @@ section('C010 · Statistics.reviewStats 逐题聚合');
   const stats = QB.Statistics.reviewStats(log, 'bank-a');
   eq(stats.get(k1).answered, 3, '同题作答次数聚合为 3（按题库过滤）');
   eq(stats.get(k1).correct, 1, 'r>=good 计为正确，again 不计');
+  eq(stats.get(k1).wrong, 2, 'Q-L12 again 落进 wrong 桶');
+  eq(stats.get(k1).partial, 0, 'Q-L12 无 hard 时 partial=0');
   eq(Math.round(stats.get(k1).accuracy), 33, '正确率 33%');
   eq(stats.get(k2).correct, 2, '2/2 全对');
   eq(stats.get(k3).answered, 1, '单次作答如实计数');
+}
+
+section('Q-L12 · reviewStats 把 hard 归 partial，正确率走 accuracyOf');
+{
+  const log = [
+    { h: 'k-hard', b: 'bank-a', r: 2 },
+    { h: 'k-hard', b: 'bank-a', r: 3 },
+    { h: 'k-bad', b: 'bank-a', r: 1 }
+  ];
+  const s = QB.Statistics.reviewStats(log, 'bank-a');
+  eq(s.get('k-hard').partial, 1, 'Q-L12 hard 单独计入 partial（不再当答错）');
+  eq(s.get('k-hard').correct, 1, 'Q-L12 good 记 correct');
+  eq(s.get('k-hard').wrong, 0, 'Q-L12 hard 不落 wrong 桶');
+  eq(s.get('k-hard').accuracy, 100, 'Q-L12 (correct+partial)/answered = 100%');
+  eq(s.get('k-bad').wrong, 1, 'Q-L12 again 记 wrong');
+  eq(s.get('k-bad').accuracy, 0, 'Q-L12 全错 → 0%');
 }
 
 section('C010 · 薄弱口径（<60% 且作答≥2）');
@@ -61,12 +79,12 @@ section('C010 · 薄弱口径（<60% 且作答≥2）');
     logRow(a.k, GOOD, 'bank-a'), logRow(a.k, BAD, 'bank-a'), logRow(a.k, BAD, 'bank-a'), // 1/3=33%
     logRow(b.k, GOOD, 'bank-a'), logRow(b.k, GOOD, 'bank-a'),                            // 2/2=100%
     logRow(c.k, BAD, 'bank-a'),                                                          // 1 次，不判薄弱
-    logRow(d.k, HARD, 'bank-a'), logRow(d.k, GOOD, 'bank-a')                             // hard 计作答，1/2=50%
+    logRow(d.k, HARD, 'bank-a'), logRow(d.k, GOOD, 'bank-a')                             // Q-L12：hard 记 partial，(1+1)/2=100%
   ];
   const weak = QB.PracticeBuilder.weakKeys(log, 'bank-a');
-  eq(weak.length, 2, '薄弱键 2 个');
+  eq(weak.length, 1, 'Q-L12 后薄弱键 1 个（hard 不再被计成答错）');
   ok(weak.indexOf(a.k) >= 0, '3 次 1 对 → 薄弱');
-  ok(weak.indexOf(d.k) >= 0, 'hard+good=50% → 薄弱（hard 计作答不计正确）');
+  ok(weak.indexOf(d.k) < 0, 'Q-L12：hard+good 记 partial+correct → 100%，非薄弱');
   ok(weak.indexOf(b.k) < 0, '2 次 2 对 → 非薄弱');
   ok(weak.indexOf(c.k) < 0, '仅 1 次作答 → 非薄弱');
   eq(QB.PracticeBuilder.WEAK_MIN_ATTEMPTS, QB.CONFIG.LIMITS.WEAK_MIN_ATTEMPTS, '作答阈值取自 CONFIG.LIMITS');

@@ -29,7 +29,10 @@
     /** 按真实时间差续算；到期则停表并回报 reason（'tick' 正常、'catch-up' 后台补算） */
     function advance(reason) {
       const now = Date.now();
-      elapsed += now - lastTs;
+      // Q-L11：系统时钟回拨会让差值为负（已用时长倒退、倒计时反而变长）。时间不会倒流，
+      // 负增量按 0 处理并重置基准，避免一次回拨把已累计的时长抹掉。
+      const delta = now - lastTs;
+      if (delta > 0) elapsed += delta;
       lastTs = now;
       if (!countUp && elapsed >= durationMs) {
         elapsed = durationMs;

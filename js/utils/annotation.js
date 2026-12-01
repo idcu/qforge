@@ -56,13 +56,20 @@
     return bytes;
   }
 
-  /** 题目集合的批注总字节数（只统计顶层题目；缺字段/空白批注按 0） */
+  /** 题目集合的批注总字节数（顶层 + 子问题；Q-M18：子问题批注同样占预算） */
   function totalBytes(questions) {
+    return sumBytes(questions || [], 0);
+  }
+
+  /** 递归累加（深度上限 8，防御异常嵌套结构；材料题小问只有一层） */
+  function sumBytes(list, depth) {
+    if (depth > 8) return 0;
     let total = 0;
-    const list = questions || [];
     for (let i = 0; i < list.length; i++) {
       const q = list[i];
+      if (!q) continue;
       if (present(q)) total += byteLength(q.annotation);
+      if (Array.isArray(q.children) && q.children.length) total += sumBytes(q.children, depth + 1);
     }
     return total;
   }

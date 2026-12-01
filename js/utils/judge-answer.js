@@ -96,7 +96,19 @@
     fill(question, userAnswer) {
       const blanks = question.blanks || [];
       const answers = Array.isArray(userAnswer) ? userAnswer : [userAnswer];
-      let allCorrect = blanks.length > 0;
+      // Q-M12：题目自身没有可比对空（数据缺失/导入错误）时无法自动判分。
+      // 旧实现 `allCorrect = blanks.length > 0` 让它恒为 false → 无论怎么答都判错、
+      // 写错题、进统计。现在与 essay 同口径交还自评（isCorrect=null），
+      // 由 ResultPolicy 归为 pending（不计错、不回流 FSRS）。
+      if (!blanks.length) {
+        return {
+          isCorrect: null,
+          correctAnswer: QB.AnswerText.joinBlanks(blanks),
+          userAnswer: answers.map((a) => (a === undefined ? '' : a)).join('；'),
+          detail: []
+        };
+      }
+      let allCorrect = true;
       const detail = blanks.map((blank, i) => {
         const user = answers[i] === undefined || answers[i] === null ? '' : String(answers[i]);
         const candidates = [blank.answer].concat(blank.accept || []).map((c) => nz(c));
@@ -166,6 +178,11 @@
    * @returns {{isCorrect:boolean|null, partial:boolean, points:{max:number,earned:number}}}
    */
   function aggregateMaterial(childResults) {
+    // Q-M11：空材料题（无小问）没有可判分内容，0/0 不能落到「全对」分支。
+    // 旧实现 max=0/earned=0/hasNull=false → isCorrect=true，等于给用户满分并让 FSRS 记成功。
+    if (!childResults.length) {
+      return { isCorrect: false, partial: false, points: { max: 0, earned: 0 } };
+    }
     let hardError = false;
     let partial = false;
     let hasNull = false;

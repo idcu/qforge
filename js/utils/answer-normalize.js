@@ -72,15 +72,19 @@
   };
 
   /**
-   * 字母串归一：去重、排序、大写。'ba'→'AB'；['A','B']→'AB'
+   * 字母/选项标识串归一：去重、排序、大写。'ba'→'AB'；['A','B']→'AB'
+   * Q-M13：不再只认 A–Z。圈码 ①-⑳、⑴-⒇、Ⓐ-Ⓩ、⒜-⒵，全角 Ａ-Ｚ/１-９，数字 1-9，
+   * 以及甲乙丙丁…都按原字符保留（只做大写/去重/排序），而不是静默丢弃。
+   * 旧实现把非 A–Z 选项标识归一为空串：单选题「答案 ① / 选项 ①」恒判错，contentHash 也随之退化。
    */
+  const LETTER_CH = /[A-Z1-9\u2460-\u2473\u2474-\u2487\u249C-\u24B5\u24B6-\u24E9\uFF21-\uFF3A\uFF11-\uFF19甲乙丙丁戊己庚辛壬癸]/g;
   QB.normalizeLetters = function normalizeLetters(value) {
     let arr;
     if (Array.isArray(value)) arr = value.map((v) => String(v));
     else arr = String(value === null || value === undefined ? '' : value).split('');
     const set = new Set();
     arr.forEach((v) => {
-      const m = String(v).toUpperCase().match(/[A-Z]/g);
+      const m = String(v).toUpperCase().match(LETTER_CH);
       if (m) m.forEach((c) => set.add(c));
     });
     return Array.from(set).sort().join('');

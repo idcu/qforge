@@ -33,6 +33,26 @@ const ORACLE_W = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 
   0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
 const EPS = 1e-9;
 
+section('Q-L11 reps NaN 不传播 + 时钟回拨不当作同日');
+{
+  const bad = { algo: 'fsrs', stability: 10, difficulty: 5, reps: NaN, lapses: NaN, last: T0 };
+  const out = review(bad, R.good, T0 + 3 * DAY, W);
+  ok(Number.isFinite(out.reps) && out.reps === 1, 'Q-L11-a reps=NaN 的历史状态按 0 起算 → 1（' + out.reps + '）');
+  ok(Number.isFinite(out.lapses) && out.lapses === 0, 'Q-L11-a lapses=NaN 归零（' + out.lapses + '）');
+  const learn = { algo: 'fsrs', stability: 1, difficulty: 5, reps: NaN, lapses: NaN, last: T0,
+    learning: { step: 0, mode: 'new' } };
+  const out2 = review(learn, R.good, T0 + MIN, W);
+  ok(Number.isFinite(out2.reps), 'Q-L11-a learning 分支同样不传播 NaN（' + out2.reps + '）');
+
+  // 时钟回拨：prev.last 在未来（比 now 晚 2 天）
+  const future = { algo: 'fsrs', stability: 10, difficulty: 5, reps: 3, lapses: 0, last: T0 + 2 * DAY };
+  const back = review(future, R.good, T0, W);
+  ok(Number.isFinite(back.stability) && back.stability > 0, 'Q-L11-a 回拨后稳定度仍有效（' + back.stability + '）');
+  ok(back.stability > future.stability, 'Q-L11-a 回拨不被当成同日复习：稳定度按长期公式增长（'
+    + future.stability + ' → ' + back.stability + '）');
+  eq(back.last, T0, 'Q-L11-a last 重设为当前时间（不把未来时间继续往下传）');
+}
+
 section('常量与官方默认权重（21 个）');
 eq(W.length, 21, '默认权重 21 个');
 eq(JSON.stringify(W), JSON.stringify(ORACLE_W), '默认权重逐项等于 py-fsrs 6.3.2 DEFAULT_PARAMETERS');
@@ -109,9 +129,10 @@ section('召回 / 遗忘 / 同日稳定度黄金对照');
   approx(F.forgetStability(5, 10, 0.9, W), 1.3919869729546932, EPS, 'S′_f(D5,S10,R0.9)=1.39199');
   ok(F.forgetStability(5, 10, 0.9, W) <= 10 / Math.exp(W[17] * W[18]) + EPS, '遗忘稳定度受上限 min(…, S/e^{w17·w18}) 约束');
   const short = [R.again, R.hard, R.good, R.easy].map((r) => F.stabilityShortTerm(10, r, W));
-  const wantShort = [3.051248935571638, 10.0, 10.0, 15.534307947166699];
+  const wantShort = [3.051248935571638, 5.249070397986062, 10.0, 15.534307947166699];
   short.forEach((v, i) => approx(v, wantShort[i], EPS, 'S′_s(10, rating' + (i + 1) + ')=' + wantShort[i]));
-  ok(short[1] === 10 && short[2] === 10, '同日 hard/good 稳定度不降（max(…,1) 下限）');
+  ok(short[1] < short[2] && short[2] === 10, '同日 hard 与 good 不再同值（max(…,1) 只对 G≥3 生效）');
+  ok(short[0] < short[1] && short[1] < short[2] && short[2] < short[3], '同日 again < hard < good ≤ easy 单调');
   ok(short[0] < 10 && short[3] > 10, '同日 again 下降 / easy 增长');
 }
 

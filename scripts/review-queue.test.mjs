@@ -183,6 +183,48 @@ section('每日额度：从 revlog 推导今日已引入/已复习（跨会话�
   eq(exhausted.counts.total, 0, '额度用尽 → 空队列');
 }
 
+section('Q-M10 learning 卡不占复习额度（不再双重扣减）');
+{
+  const now = new Date(2026, 9, 31, 10, 0, 0).getTime();
+  const qs = [];
+  const map = {};
+  for (let i = 0; i < 10; i++) {
+    qs.push(Q(500 + i));
+    map[key(qs[i])] = { algo: 'fsrs', stability: 5, difficulty: 5, due: now - DAY };
+  }
+  // 3 张到期的 learning 卡（分钟级已到）+ 2 张小问未到的
+  for (let i = 0; i < 3; i++) {
+    qs.push(Q(600 + i));
+    map[key(qs[qs.length - 1])] = { algo: 'fsrs', stability: 1, difficulty: 5, due: now - 60 * 1000, learning: { step: 0, mode: 'new' } };
+  }
+  for (let i = 0; i < 2; i++) {
+    qs.push(Q(700 + i));
+    map[key(qs[qs.length - 1])] = { algo: 'fsrs', stability: 1, difficulty: 5, due: now + 5 * 60 * 1000, learning: { step: 1, mode: 'new' } };
+  }
+  const r = QB.ReviewQueue.build(qs, map, {
+    settings: { newPerDay: 0, reviewPerDay: 10 }, now: now, seed: 3,
+    daily: { newIntroduced: 0, reviewsDone: 5 }
+  });
+  eq(r.counts.learning, 3, '到期 learning 3 张');
+  eq(r.counts.due, 10, '到期复习池 10 张');
+  eq(r.counts.duePicked, 5, '复习额度 10-5=5（旧实现再减 learning 3 → 只取 2）');
+  eq(r.counts.reviewRemaining, 5, 'reviewRemaining 与 duePicked 同源 = 5');
+  eq(r.questions.slice(0, 3).filter((q) => map[key(q)].learning).length, 3, 'learning 仍排最前');
+  eq(r.counts.total, 8, '总队列 = 3 learning + 5 到期');
+
+  // 无 learning 卡时口径不变
+  const plain = [];
+  const pMap = {};
+  for (let i = 0; i < 10; i++) {
+    plain.push(Q(800 + i));
+    pMap[key(plain[i])] = { algo: 'fsrs', stability: 5, difficulty: 5, due: now - DAY };
+  }
+  const r2 = QB.ReviewQueue.build(plain, pMap, {
+    settings: { newPerDay: 0, reviewPerDay: 10 }, now: now, daily: { newIntroduced: 0, reviewsDone: 5 }
+  });
+  eq(r2.counts.duePicked, 5, '无 learning 时同样取 5（额度口径一致）');
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

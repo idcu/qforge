@@ -14,12 +14,22 @@
     return isFinite(n) && n > 0 ? n : 0;
   }
 
+  /* 恢复/同步的 JSON 可能把 "__proto__" 作为自有键带进来（JSON.parse 不会污染原型，
+     但 out[k] = ... 会触发 setter 改写 out 的原型），从而让任意 hash 命中伪造状态。
+     contentHash 不可能取这三个名字，直接丢弃。 */
+  const UNSAFE_KEYS = ['__proto__', 'constructor', 'prototype'];
+  function isUnsafeKey(k) { return UNSAFE_KEYS.indexOf(k) >= 0; }
+
   function mergeMaps(local, remote) {
     const out = {};
     const a = local && typeof local === 'object' ? local : {};
     const b = remote && typeof remote === 'object' ? remote : {};
-    Object.keys(b).forEach((k) => { out[k] = b[k]; });
+    Object.keys(b).forEach((k) => {
+      if (isUnsafeKey(k)) return;
+      out[k] = b[k];
+    });
     Object.keys(a).forEach((k) => {
+      if (isUnsafeKey(k)) return;
       if (!Object.prototype.hasOwnProperty.call(out, k)) { out[k] = a[k]; return; }
       if (lastOf(a[k]) > lastOf(out[k])) out[k] = a[k];
     });

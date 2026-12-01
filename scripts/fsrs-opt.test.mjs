@@ -663,6 +663,67 @@ section('#9b 跨标签权重写互斥（Web Locks）：读改写整体在锁内'
     '读改写整体在同一个锁区间内');
 }
 
+section('Q-M08 revlog 满载/重建后按时间口径判定增量');
+{
+  clearOpt();
+  const bank = 'satBank';
+  const LIMIT = O.LOG_LIMIT;
+  const baseT = Date.now() - 365 * DAY;
+  const bulk = [];
+  for (let i = 0; i < LIMIT; i++) {
+    bulk.push({ t: baseT + i * 1000, h: 'sat' + (i % 500), r: (i % 4) + 1, b: bank });
+  }
+  await O.appendLog(bulk);
+  eq((await O.readLogForScope(bank)).length, LIMIT, '日志已满载到上限 ' + LIMIT);
+
+  // 训练点 = 满载长度，训练时间 = 最后一条历史日志的时间
+  const trainedAt = baseT + (LIMIT - 1) * 1000;
+  await O.saveWeights(QB.FSRS.DEFAULT_W.slice(), { trainedLogLen: LIMIT, trainedAt: trainedAt }, bank);
+  const s0 = await O.shouldRetrain(bank);
+  eq(s0.logLen, LIMIT, '满载：logLen 恒等于上限');
+  eq(s0.basis, 'time', '满载改用时间口径（长度差失去意义）');
+  eq(s0.newCount, 0, '训练点之后无新增：newCount=0');
+  eq(s0.retrain, false, '满载且无新增：不建议重训');
+
+  // 追加 120 条晚于训练点的日志：FIFO 挤掉等量旧记录，长度不变
+  const add = [];
+  for (let i = 0; i < 120; i++) add.push({ t: trainedAt + (i + 1) * 1000, h: 'new' + i, r: 3, b: bank });
+  await O.appendLog(add);
+  const s1 = await O.shouldRetrain(bank);
+  eq(s1.logLen, LIMIT, '追加后长度仍是上限（旧实现恒判 0 的根源）');
+  eq(s1.basis, 'time', '仍走时间口径');
+  eq(s1.newCount, 120, '时间口径看到 120 条新增');
+  eq(s1.retrain, true, '新增 ≥ 阈值：满载后仍会建议重训');
+  eq((await O.shouldRetrain(bank, { minNew: 121 })).retrain, false, 'minNew 覆盖时间口径');
+
+  // 日志被清空重建（logLen < trainedLogLen）：同样按时间口径
+  clearOpt();
+  const bank2 = 'rebuildBank';
+  const few = [];
+  for (let i = 0; i < 5; i++) few.push({ t: baseT + (i + 1) * 1000, h: 'rb' + i, r: 3, b: bank2 });
+  await O.appendLog(few);
+  await O.saveWeights(QB.FSRS.DEFAULT_W.slice(), { trainedLogLen: 500, trainedAt: baseT }, bank2);
+  const s2 = await O.shouldRetrain(bank2);
+  eq(s2.basis, 'time', 'logLen < fromLen：改走时间口径');
+  eq(s2.newCount, 5, '重建后 5 条都晚于训练点');
+
+  // 未满载且长度正常增长：口径与旧实现一致
+  const s3 = await O.shouldRetrain(bank2, { minNew: 0 });
+  eq(s3.basis, 'time', '（上例仍满足 logLen<fromLen）');
+  clearOpt();
+  const bank3 = 'lenBank';
+  const l1 = [];
+  for (let i = 0; i < 10; i++) l1.push({ t: baseT + i * 1000, h: 'l' + i, r: 3, b: bank3 });
+  await O.appendLog(l1);
+  await O.saveWeights(QB.FSRS.DEFAULT_W.slice(), { trainedLogLen: 10 }, bank3);
+  const l2 = [];
+  for (let i = 0; i < 7; i++) l2.push({ t: baseT + (20 + i) * 1000, h: 'l2' + i, r: 3, b: bank3 });
+  await O.appendLog(l2);
+  const s4 = await O.shouldRetrain(bank3);
+  eq(s4.basis, 'length', '未满载：维持长度差口径');
+  eq(s4.newCount, 7, '长度差 17-10=7');
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

@@ -102,10 +102,22 @@
     return next;
   }
 
-  /** 应用层评分 0–3（again/hard/good/easy）→ FSRS 评分 1–4；已是 1–4 原样透传 */
+  /**
+   * 应用层评分 0–3（again/hard/good/easy）→ FSRS 评分 1–4。
+   * Q-M09：只接受应用层域（整数 0–3）。旧的 `r<=3 ? r+1 : r` 会把 FSRS 语义的 1/2/3
+   * 静默映射成 2/3/4（again→hard、good→easy）；现在越界一律 fail-loud（SRS_RATING_RANGE），
+   * 不做猜测性透传。
+   */
   function fsrsRating(rating) {
-    const r = Math.round(Number(rating));
-    return r <= 3 ? r + 1 : r;
+    const n = Number(rating);
+    const r = Math.round(n);
+    if (!Number.isFinite(n) || Math.abs(n - r) > 1e-9 || r < 0 || r > 3) {
+      const err = new RangeError('应用层评分只接受 0–3（again/hard/good/easy），收到 ' + String(rating) +
+        '；FSRS 1–4 请勿直接传入');
+      err.code = 'SRS_RATING_RANGE';
+      throw err;
+    }
+    return r + 1;
   }
 
   /**

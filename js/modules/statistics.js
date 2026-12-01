@@ -14,14 +14,17 @@
       }
       let answered = 0;
       let correct = 0;
+      let partial = 0;
+      let wrong = 0;
       let scoreSum = 0;
-      let accSum = 0;
       let best = 0;
       list.forEach((r) => {
-        answered += r.total || 0;
+        const tot = r.total || 0;
+        answered += tot;
         correct += r.correct || 0;
+        partial += r.partial || 0;
+        wrong += r.wrong != null ? r.wrong : Math.max(0, tot - (r.correct || 0) - (r.partial || 0));
         scoreSum += r.score || 0;
-        accSum += r.accuracy || 0;
         if ((r.score || 0) > best) best = r.score || 0;
       });
       return {
@@ -29,7 +32,9 @@
         totalAnswered: answered,
         totalCorrect: correct,
         avgScore: Math.round(scoreSum / list.length),
-        avgAccuracy: Math.round(accSum / list.length),
+        // Q-L12：平均正确率不再对「逐条 accuracy」求平均（那是另一套口径），
+        // 统一走 Helpers.accuracyOf（正确+部分）/已作答，与题型表现、薄弱判定同源。
+        avgAccuracy: QB.Helpers.accuracyOf({ correct: correct, partial: partial, wrong: wrong }),
         bestScore: best
       };
     },
@@ -117,7 +122,14 @@
       (records || []).forEach((r) => {
         if (!r.createdAt) return;
         const idx = this._dayOrdinal(r.createdAt) - startOrd;
-        if (idx >= 0 && idx < total) counts[idx] += (r.correct || 0) + (r.wrong || 0);
+        if (idx >= 0 && idx < total) {
+          // Q-L12：热力图以前只加 correct+wrong，遇到「部分正确」的历史记录当天计数偏少。
+          // 旧记录行没有 partial/wrong 字段：按 total-correct-partial 归一错误，与类型表现同口径。
+          const c = r.correct || 0;
+          const p = r.partial || 0;
+          const w = r.wrong != null ? r.wrong : Math.max(0, (r.total || 0) - c - p);
+          counts[idx] += c + p + w;
+        }
       });
       const cells = counts.map((count, i) => ({
         ts: this._dayAdd(start, i),
@@ -146,24 +158,29 @@
 
     /**
      * 逐题作答聚合（C010）：只读现有 revlog，不新增进度键。
-     * 正确 = 评分 >= good（FSRS log 的 r：1=again / 2=hard / 3=good / 4=easy）；
-     * hard 计入作答但不计正确，与「正确率」一词的用户直觉一致。
+     * 正确率口径：r=again 记 wrong、hard 记 partial、good/easy 记 correct，再统一走
+     * `Helpers.accuracyOf`（(correct+partial)/已作答）——与题型表现同一套定义。
+     * Q-L12：以前 hard 既不计正确、也没有单独桶，等于被当成答错（口径与全站不一致）。
      * @param {Array<{t,h,r,b}>} revlog 评分日志
      * @param {string} [bankId] 只统计该题库（缺省统计全部）
-     * @returns {Map<string,{answered:number,correct:number,accuracy:number}>}
+     * @returns {Map<string,{answered:number,correct:number,partial:number,wrong:number,accuracy:number}>}
      */
     reviewStats(revlog, bankId) {
       const out = new Map();
       const minGood = QB.FSRS.RATINGS.good;
+      const hard = QB.FSRS.RATINGS.hard;
       (revlog || []).forEach((e) => {
         if (!e || typeof e.h !== 'string') return;
         if (bankId && e.b !== bankId) return;
         let s = out.get(e.h);
-        if (!s) { s = { answered: 0, correct: 0, accuracy: 0 }; out.set(e.h, s); }
+        if (!s) { s = { answered: 0, correct: 0, partial: 0, wrong: 0, accuracy: 0 }; out.set(e.h, s); }
         s.answered += 1;
-        if (Number(e.r) >= minGood) s.correct += 1;
+        const r = Number(e.r);
+        if (r >= minGood) s.correct += 1;
+        else if (r === hard) s.partial += 1;
+        else s.wrong += 1;
       });
-      out.forEach((s) => { s.accuracy = s.answered ? (s.correct / s.answered) * 100 : 0; });
+      out.forEach((s) => { s.accuracy = QB.Helpers.accuracyOf(s); });
       return out;
     }
   };
