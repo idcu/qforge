@@ -315,11 +315,20 @@ export function createStore(dataDir) {
     _of(bankId) { return readJson(progressFile(bankId), { wrong: [], favorite: [], review: {} }); },
     _save(bankId, value) { return writeJson(progressFile(bankId), value); },
     wrongList(bankId) { return progress._of(bankId).wrong.slice(); },
-    wrongAdd(bankId, questionKey) {
+    wrongAdd(bankId, questionKey, eventId) {
       const p = progress._of(bankId);
-      const found = p.wrong.find((w) => w.question_key === questionKey);
-      if (found) { found.wrong_count = (found.wrong_count || 1) + 1; found.last_at = now(); }
-      else p.wrong.push({ question_key: questionKey, wrong_count: 1, last_at: now() });
+      let found = p.wrong.find((w) => w.question_key === questionKey);
+      // 可选幂等键（Q-M04）：同一次批量提交的重试不再重复计数；
+      // 不同批次 event_id 不同 → 仍按既有语义 wrong_count+1。
+      if (found && eventId && found.last_event_id === eventId) return p.wrong.slice();
+      if (found) {
+        found.wrong_count = (found.wrong_count || 1) + 1;
+        found.last_at = now();
+      } else {
+        found = { question_key: questionKey, wrong_count: 1, last_at: now() };
+        p.wrong.push(found);
+      }
+      if (eventId) found.last_event_id = eventId;
       progress._save(bankId, p);
       return p.wrong.slice();
     },
@@ -784,7 +793,8 @@ export function createHandler(opts) {
             const body = await readJsonBody(req);
             const key = body.question_key || body.questionKey;
             if (!key) return fail(res, 400, 'BAD_REQUEST', '缺少 question_key');
-            return json(res, 200, { items: store.progress.wrongAdd(bankId, key) });
+            const eventId = body.event_id || body.eventId || null;
+            return json(res, 200, { items: store.progress.wrongAdd(bankId, key, eventId) });
           }
           if (m === 'DELETE') { store.progress.wrongClear(bankId); return (res.writeHead(204), res.end()); }
         }

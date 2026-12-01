@@ -123,10 +123,30 @@ eq(QB.judgeAnswer({ type: 'judge', answer: 'B', options: [{ letter: 'A', text: '
 eq(QB.judgeAnswer({ type: 'single', answer: 'C' }, 'c').isCorrect, true, '单选：大小写无关');
 eq(QB.judgeAnswer({ type: 'multi', answer: 'ABD' }, ['D', 'A', 'B']).isCorrect, true, '多选：乱序集合相等');
 eq(QB.judgeAnswer({ type: 'multi', answer: 'ABD' }, ['A', 'B']).isCorrect, false, '多选：漏选判错');
+// Q-M13：非 A–Z 选项标识（圈码/甲乙/全角/数字）不再被归一为空串 → 不再恒判错
+eq(QB.normalizeLetters('②①'), '①②', 'normalizeLetters 保留圈码标识并去重排序');
+eq(QB.normalizeLetters('乙甲'), '乙甲', 'normalizeLetters 保留甲乙丙标识');
+eq(QB.judgeAnswer({ type: 'single', answer: '①', options: [{ letter: '①', text: '甲' }, { letter: '②', text: '乙' }] }, '①').isCorrect, true, '单选：圈码选项 ① 判对（旧实现归一为空 → 恒判错）');
+eq(QB.judgeAnswer({ type: 'multi', answer: '①②', options: [{ letter: '①', text: '甲' }, { letter: '②', text: '乙' }] }, ['②', '①']).isCorrect, true, '多选：圈码乱序集合相等');
+eq(QB.judgeAnswer({ type: 'single', answer: '乙', options: [{ letter: '甲', text: 'x' }, { letter: '乙', text: 'y' }] }, '乙').isCorrect, true, '单选：甲乙选项判对');
+eq(QB.judgeAnswer({ type: 'single', answer: 'Ａ', options: [{ letter: 'Ａ', text: 'x' }, { letter: 'Ｂ', text: 'y' }] }, 'Ａ').isCorrect, true, '单选：全角选项判对');
+// Q-M11：空材料题（无小问）0/0 不得判为答对
+{
+  const empty = QB.judgeAnswer({ type: 'material', children: [] }, []);
+  eq(empty.isCorrect, false, '空材料题：无小问不判对（旧实现 0/0 → 全对）');
+  eq(empty.points.max, 0, '空材料题：满分 0');
+  eq(QB.aggregateMaterial([]).isCorrect, false, 'aggregateMaterial([])：不落到全对分支');
+}
 eq(QB.judgeAnswer({ type: 'fill', blanks: [{ answer: 'def' }] }, ['def']).isCorrect, true, '填空：单空正确');
 eq(QB.judgeAnswer({ type: 'fill', blanks: [{ answer: '训练集' }, { answer: '测试集' }] }, ['训练集', '测试集']).isCorrect, true, '填空：多空正确');
 eq(QB.judgeAnswer({ type: 'fill', blanks: [{ answer: 'def', accept: ['Def', 'DEF'] }] }, ['DEF']).isCorrect, true, '填空：备选答案命中');
 eq(QB.judgeAnswer({ type: 'fill', blanks: [{ answer: 'def' }] }, ['']).isCorrect, false, '填空：空答案判错');
+// Q-M12：题目自身没有空可对比（数据缺失/导入错误）时无法自动判分，与 essay 同口径交还自评
+eq(QB.judgeAnswer({ type: 'fill', blanks: [] }, ['随便写']).isCorrect, null, '填空：无 blanks → pending（不再恒判错）');
+eq(QB.judgeAnswer({ type: 'fill', answer: 'legacy' }, ['legacy']).isCorrect, null, '填空：只有 answer 无 blanks → pending');
+eq(QB.judgeAnswer({ type: 'fill', blanks: [] }, ['随便写']).detail.length, 0, '填空：无 blanks 的 detail 为空数组');
+ok(QB.ResultPolicy.kind(QB.judgeAnswer({ type: 'fill', blanks: [] }, ['x'])) === 'pending',
+  '填空：无 blanks 归为 pending（不计错、不进统计）');
 eq(QB.judgeAnswer({ type: 'essay', reference_answer: '开放答案' }, '任意作答').isCorrect, null, '简答：返回 null 待自评');
 // C019（P2-09）：非法布尔答案不得静默判错（旧实现一律返回 false → 计入错题/统计）
 eq(QB.judgeAnswer({ type: 'judge', answer: '不确定' }, true).isCorrect, null, '判断：题干答案非法 → pending（不计错）');
@@ -232,6 +252,30 @@ section('复习状态合并 ReviewMerge');
   eq(QB.ReviewMerge.lastOf(null), 0, '空状态 last 为 0');
   ok(!Object.prototype.hasOwnProperty.call(local, 'b'), '合并不修改本地入参');
   ok(!Object.prototype.hasOwnProperty.call(remote, 'a'), '合并不修改远端入参');
+}
+
+/* ================= M22：合并/恢复路径的原型键守卫 ================= */
+section('M22 原型键守卫（review-merge / weights）');
+{
+  // JSON.parse 会把 "__proto__" 作为自有键返回；直接 out[k]=... 会触发 setter 改写原型
+  const evil = JSON.parse('{"__proto__":{"polluted":"yes"},"h1":{"last":5}}');
+  const out = QB.ReviewMerge.mergeMaps(evil, {});
+  ok(Object.getPrototypeOf(out) === Object.prototype, 'M22-a 合并结果原型未被 __proto__ 改写');
+  eq(out.polluted, undefined, 'M22-a 原型上的伪造属性不可见');
+  eq(out.h1 && out.h1.last, 5, 'M22-a 正常 hash 仍被保留');
+
+  const out2 = QB.ReviewMerge.mergeMaps({ h1: { last: 9 } }, evil);
+  ok(Object.getPrototypeOf(out2) === Object.prototype, 'M22-b 本地覆盖时原型仍安全');
+  eq(out2.h1.last, 9, 'M22-b 本地更新的 last 更大仍胜出');
+
+  const w = QB.Weights.normalizeStore({
+    global: null,
+    banks: JSON.parse('{"__proto__":{"w":[1]},"bank_1":{"w":[2]}}')
+  });
+  eq(Object.getPrototypeOf(w.banks), Object.prototype, 'M22-c 权重 banks 原型未被改写');
+  eq(Object.prototype.hasOwnProperty.call(w.banks, '__proto__'), false, 'M22-c 危险键不进入 banks 自有键');
+  eq(w.banks.bank_1 && w.banks.bank_1.w[0], 2, 'M22-c 正常 bankId 保留');
+  eq(w.banks.bank_x, undefined, 'M22-c 任意 bankId 不会命中伪造值');
 }
 
 /* ================= 2.3 开始弹窗参数记忆（StartPrefs） ================= */
@@ -802,6 +846,41 @@ section('材料题 M2 行式格式（Markdown/DOCX）导入导出');
   ok(lenient.warnings.some((w) => w.indexOf('不连续') >= 0), '容错：小问序号不连续给警告');
   eq(lenient.questions[0].children.length, 2, '容错：2 个小问');
 
+  // Q-M15：行式解析三处错位（行首小数 / 空格选项 / 答案后无题号新题）
+  ok(QB.LineParser.matchQuestionStart('3.14 是圆周率') === null, 'M15-a 行首小数不算题号');
+  ok(QB.LineParser.matchQuestionStart('2.5 倍增长') === null, 'M15-a 行首 2.5 不算题号');
+  eq(QB.LineParser.matchQuestionStart('3. 十四是偶数').num, '3', 'M15-a 分隔符后有空白仍算题号');
+  eq(QB.LineParser.matchQuestionStart('3、十四是偶数').num, '3', 'M15-a 顿号分隔不受小数判据影响');
+  {
+    const dec = QB.LineParser.blocksToQuestions(QB.LineParser.parseLines([
+      '1. 第一题？', '答案：A', '3.14 是圆周率', '2. 第二题？', '答案：B'
+    ]));
+    eq(dec.questions.length, 2, 'M15-a 小数行不再拆出伪题（仍为 2 题）');
+    eq(dec.questions[1].question, '第二题？', 'M15-a 第二题题干未被小数行污染');
+  }
+  {
+    const sp = QB.LineParser.blocksToQuestions(QB.LineParser.parseLines([
+      '1. 选择题？', 'A 选项甲', 'B 选项乙', '答案：A'
+    ]));
+    eq(sp.questions[0].options.length, 2, 'M15-b 空格分隔选项被识别');
+    ok(sp.questions[0].options[0] && sp.questions[0].options[0].letter === 'A', 'M15-b 选项字母正确');
+    eq(sp.questions[0].question, '选择题？', 'M15-b 选项未并入题干');
+    const guard = QB.LineParser.blocksToQuestions(QB.LineParser.parseLines([
+      '1. 判断题干。', 'B 超检查是首选。', '答案：正确'
+    ]));
+    eq(guard.questions[0].options.length, 0, 'M15-b 题干续行「B 超…」不被当选项（非期望字母）');
+  }
+  {
+    const nxt = QB.LineParser.blocksToQuestions(QB.LineParser.parseLines([
+      '1. 第一题？', '答案：A', '下列哪项正确？', 'A. 甲', 'B. 乙'
+    ]));
+    eq(nxt.questions.length, 2, 'M15-c 答案后的无题号题干成为独立一题');
+    eq(nxt.questions[0].analysis, '', 'M15-c 上一题解析不再被下一题题干污染');
+    eq(nxt.questions[0].options.length, 0, 'M15-c 下一题选项不落到上一题');
+    eq(nxt.questions[1].question, '下列哪项正确？', 'M15-c 新题题干正确');
+    eq(nxt.questions[1].options.length, 2, 'M15-c 新题选项归属正确');
+  }
+
   // 父题解析为多行合并文本（【释义】/【考点】续行）时，小问前的续行归父题解析
   const mdParent = await QB.MdImporter.parse({
     text: [
@@ -863,7 +942,7 @@ section('材料题 M2-B 表格材料块（CSV/XLSX）导入导出');
   }).question;
   const mixedPayload = { kind: 'bank', bank: { name: '材料表格往返' }, entries: [{ question: MQ, meta: {} }, { question: normalQ, meta: {} }] };
   const mixedTable = QB.Exporters._toTable(mixedPayload);
-  eq(mixedTable[0].length, 18, '含材料题：表头 18 列');
+  eq(mixedTable[0].length, 36, '含材料题：表头 36 列（26 选项列，Q-M14）');
   eq(mixedTable[0][1], '材料', '含材料题：追加「材料」列');
   eq(mixedTable[0][2], '小问', '含材料题：追加「小问」列');
   eq(mixedTable.length - 1, 7, '含材料题：1 块首 + 5 小问 + 1 普通 = 7 数据行');
@@ -876,7 +955,7 @@ section('材料题 M2-B 表格材料块（CSV/XLSX）导入导出');
   const normalTable = QB.Exporters._toTable({
     kind: 'bank', bank: { name: '纯普通' }, entries: [{ question: normalQ, meta: {} }]
   });
-  eq(normalTable[0].length, 16, '纯普通题库：表头仍 16 列（决策 1，零变化）');
+  eq(normalTable[0].length, 34, '纯普通题库：表头 34 列（26 选项列，Q-M14）');
   eq(normalTable[0][1], '题目', '纯普通题库：第 2 列仍是题目');
 
   /* ---- CSV / XLSX 导出 → 再导入 hash 相等 ---- */
@@ -947,6 +1026,21 @@ section('导入入口入参分派：真实 File 读取 vs 快照注入');
     eq(viaSnap.questions.length, 7, '文本快照 → 7 题（快照路径零回归）');
     const viaBom = await QB.JsonImporter.parse({ text: '\uFEFF' + stdText, fileName: 'bom.json' });
     eq(viaBom.questions.length, 7, 'JSON 导入：UTF-8 BOM 被剥离');
+    // Q-H03：Excel 中文导出的 GBK CSV 不再按 UTF-8 强行解码成乱码，且导入结果给出可见警告
+    // 字节由 TextDecoder('gbk') 反查得到：表头「题目,选项A,选项B,答案\n」+ 题干「中文」
+    const gbkBytes = new Uint8Array([
+      204, 226, 196, 191, 44, 209, 161, 207, 238, 65, 44, 209, 161, 207, 238, 66, 44, 180, 240, 176, 184, 10,
+      214, 208, 206, 196, 44, 65, 44, 66, 44, 65, 10
+    ]);
+    const gbkFile = new File([gbkBytes], 'gbk.csv', { type: 'text/csv' });
+    const viaGbk = await QB.Importers.runImport(gbkFile);
+    eq(viaGbk.questions.length, 1, 'GBK CSV 文件 → 1 题');
+    eq(viaGbk.questions[0].question, '中文', 'GBK 字节按 GBK 正确解码（不再乱码）');
+    ok(viaGbk.warnings.some((w) => w.indexOf('GBK') >= 0), '非 UTF-8 解码有可见警告（不再静默乱码）');
+    const bomFile = new File(['\uFEFF' + stdText], 'bom.json', { type: 'application/json' });
+    const viaBomFile = await QB.Importers.runImport(bomFile);
+    eq(viaBomFile.questions.length, 7, 'UTF-8 BOM 文件 → 7 题（BOM 被剥离）');
+    ok(!viaBomFile.warnings.some((w) => w.indexOf('GBK') >= 0), '合法 UTF-8 不产生编码回落警告');
   } finally {
     if (prevFR === undefined) delete globalThis.FileReader; else globalThis.FileReader = prevFR;
   }
@@ -1236,7 +1330,7 @@ await QB.History.add({ bankId: bankA.id, bankName: '物业题库A', mode: 'exam'
 const hs = await QB.History.stats(bankA.id);
 eq(hs.total, 2, '历史记录 2 条');
 eq(hs.bestScore, 150, '历史最高分 150');
-eq(hs.avgAccuracy, 78, '历史平均正确率 78');
+eq(hs.avgAccuracy, 77, 'Q-L12 后历史平均正确率 77（统一 accuracyOf：(8+15)/(10+20)）');
 eq((await QB.History.list(bankB.id)).length, 0, '历史按题库隔离');
 
 const engine0 = new QB.QuizEngine();
@@ -1408,6 +1502,11 @@ eq(QB.Statistics.activityLevel(120), 4, '热力：120 题等级 4');
   eq(heat.cells[tuesdayIdx - 1].count, 3, '热力：前一日（周一）3 题');
   eq(heat.cells[tuesdayIdx].count, 15, '热力：当日答题量 15（correct+wrong 聚合）');
   eq(heat.cells[tuesdayIdx].level, 2, '热力：15 题等级 2');
+  // Q-L12：部分正确（partial）也要计入当日答题量
+  const withPartial = QB.Statistics.dailyActivity([{ createdAt: T, correct: 2, partial: 3, wrong: 1 }], 12, T);
+  eq(withPartial.cells[tuesdayIdx].count, 6, 'Q-L12 热力图计入 partial（2+3+1=6）');
+  const legacyRow = QB.Statistics.dailyActivity([{ createdAt: T, correct: 2, total: 5 }], 12, T);
+  eq(legacyRow.cells[tuesdayIdx].count, 5, 'Q-L12 旧记录无 partial/wrong 字段时按 total-correct 归一');
   ok(!heat.cells[tuesdayIdx].future && heat.cells.some((c) => c.future), '热力：今天非未来格、本周剩余日标记 future');
   // 时区安全：UTC 下起始仍是本地周一（由测试运行环境日历定义，格数不变）
   eq(QB.Statistics.dailyActivity([], 4, T).cells.length, 28, '热力：4 周 28 格');
@@ -1856,6 +1955,29 @@ section('按题型分值 / 考试时长 / 练习计时');
   eq(down.getRemaining(), 0, '到期后剩余 0');
   down.setDuration(500);
   eq(down.getRemaining(), 500, 'setDuration 重置剩余时间');
+}
+
+section('Q-L11 计时器：时钟回拨不产生负增量');
+{
+  const realNow = Date.now;
+  let clock = 1000000;
+  Date.now = () => clock;
+  try {
+    const t = QB.createExamTimer({ countUp: true });
+    t.start();
+    clock += 1000;
+    t.catchUp();
+    eq(t.getElapsed(), 1000, 'Q-L11-b 正常前进累计 1000ms');
+    clock -= 5000; // 系统时钟回拨 5 秒
+    t.catchUp();
+    eq(t.getElapsed(), 1000, 'Q-L11-b 回拨不产生负增量（elapsed 不倒退）');
+    clock += 500;
+    t.catchUp();
+    eq(t.getElapsed(), 1500, 'Q-L11-b 回拨后按新基准继续累计');
+    t.stop();
+  } finally {
+    Date.now = realNow;
+  }
 }
 
 /* ================= 11. 级联删除 ================= */

@@ -19,7 +19,9 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const COPY_DIRS = ['css', 'js', 'icons'];
+// ngm.vendor 必须一起拷：index.html 里有 4 个首屏 vendor <script>（core/util、format/zip、format/xml-lite、core/assets），
+// 漏拷时产物本地能「生成成功」但一启动就 4 个请求失败、应用起不来。
+const COPY_DIRS = ['css', 'js', 'icons', 'ngm.vendor'];
 const COPY_FILES = ['index.html', 'sw.js', 'manifest.webmanifest', 'icon.svg', '.nojekyll', 'LICENSE'];
 
 function parseArgs(argv) {
@@ -133,6 +135,32 @@ function build(outDir, version) {
   };
 }
 
+/**
+ * 产物自洽：index.html 里所有 src/href 与 loader BUNDLES 的按需脚本，去掉查询串后必须在产物目录真实存在。
+ * 只校验「版本化改写」会漏掉「整个目录没拷」这类产物（历史上 COPY_DIRS 漏 ngm.vendor 仍判绿）。
+ * @returns {string[]} 缺失的相对路径（空数组 = 自洽）
+ */
+export function missingAssets(outDir) {
+  const refs = new Set();
+  const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+  const attrRe = /\s(?:src|href)="([^"]+)"/g;
+  let m;
+  while ((m = attrRe.exec(html))) {
+    const ref = m[1];
+    if (/^(?:https?:|data:|#|mailto:)/.test(ref)) continue;
+    refs.add(ref.split('?')[0].replace(/^\.\//, ''));
+  }
+  const loaderPath = path.join(outDir, 'js', 'modules', 'loader.js');
+  if (fs.existsSync(loaderPath)) {
+    const loader = fs.readFileSync(loaderPath, 'utf8');
+    const s = loader.indexOf('const BUNDLES = {');
+    const e = loader.indexOf('\n  };', s);
+    const block = s >= 0 && e > s ? loader.slice(s, e) : '';
+    for (const b of block.matchAll(/'((?:js|ngm\.vendor)\/[^']+\.js)(?:\?[^']*)?'/g)) refs.add(b[1]);
+  }
+  return [...refs].filter((ref) => !fs.existsSync(path.join(outDir, ref)));
+}
+
 function verify(outDir, version) {
   const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
   const scripts = (html.match(/<script\b[^>]*\bsrc="/g) || []).length;
@@ -150,9 +178,10 @@ function verify(outDir, version) {
   })();
   const bundlePaths = [...block.matchAll(/'((?:js|ngm\.vendor)\/[^']+\.js(?:\?[^']*)?)'/g)].map((m) => m[1]);
   const bundleTagged = bundlePaths.filter((p) => p.indexOf('?v=') >= 0).length;
+  const missing = missingAssets(outDir);
   const ok = scripts === tagged && cssTagged === 1 && cache === want &&
-    bundlePaths.length > 0 && bundlePaths.length === bundleTagged;
-  return { ok, scripts, tagged, cssTagged, cache, want, bundlePaths: bundlePaths.length, bundleTagged };
+    bundlePaths.length > 0 && bundlePaths.length === bundleTagged && missing.length === 0;
+  return { ok, scripts, tagged, cssTagged, cache, want, bundlePaths: bundlePaths.length, bundleTagged, missing };
 }
 
 function selftest() {
@@ -176,7 +205,25 @@ function selftest() {
   let threw2 = false;
   try { versionizeLoader('const X = 1;', 'v1'); } catch (e) { threw2 = true; }
   if (!threw2) throw new Error('selftest: 缺失 BUNDLES 未报错');
-  console.log('build-staging selftest: 9/9 通过');
+
+  // 负例：引用文件不在产物里（目录漏拷）必须被 missingAssets 抓出来，不能只看「版本化改写成功」
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qforge-stage-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'js', 'modules'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'index.html'),
+      '<link href="css/style.css?v=v1" rel="stylesheet"><script src="js/a.js?v=v1"></script>'
+      + '<script src="ngm.vendor/x/core.js?v=v1"></script>');
+    fs.writeFileSync(path.join(tmp, 'js', 'a.js'), '');
+    fs.writeFileSync(path.join(tmp, 'js', 'modules', 'loader.js'),
+      "  const BUNDLES = {\n    a: ['js/on-demand.js?v=v1']\n  };");
+    const miss = missingAssets(tmp);
+    if (miss.join(',') !== 'css/style.css,ngm.vendor/x/core.js,js/on-demand.js') {
+      throw new Error('selftest: 缺失引用未全部报出 → ' + miss.join(','));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('build-staging selftest: 10/10 通过');
 }
 
 function main() {

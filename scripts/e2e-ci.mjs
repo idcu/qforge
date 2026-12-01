@@ -28,6 +28,11 @@ import { launchBrowser, openSession, findBrowser } from './lib/cdp.mjs';
 import { createAppServer } from './lib/app-server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// 静态根：默认源码入口（仓库根）。QFORGE_E2E_ROOT 指向 build-staging 的产物目录时，
+// 同一套六场景改跑发布产物（index.html/loader.js 带 ?v=、CACHE 版本化），产物仍写回仓库 .analysis/。
+const APP_ROOT = process.env.QFORGE_E2E_ROOT
+  ? path.resolve(ROOT, process.env.QFORGE_E2E_ROOT)
+  : ROOT;
 const OUT = path.join(ROOT, '.analysis', 'e2e-ci');
 // 每次运行使用全新临时 profile（系统临时目录，运行结束无条件删除）：
 // 避免上一次残留的 profile 锁/SingletonLock 导致 Page.navigate 之后求值挂起。
@@ -660,8 +665,8 @@ async function main() {
   log('browser=' + bin);
   ciCommand('notice', 'e2e-browser', bin);
   await assertPortFree(DEBUG_PORT);
-  server = await createAppServer(ROOT, APP_PORT);
-  log('静态服务：' + APP_URL);
+  server = await createAppServer(APP_ROOT, APP_PORT);
+  log('静态服务：' + APP_URL + '（静态根 ' + APP_ROOT + '）');
 
   browser = await launchBrowser({
     profileDir: PROFILE,

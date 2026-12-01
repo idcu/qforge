@@ -133,6 +133,66 @@ export function scanFile(rel, src) {
   return bad;
 }
 
+/** 去注释但保留字符串内容（结构判据要认 `getElementById('modal-root')`） */
+function stripComments(src) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const c = src[i];
+    const c2 = src[i + 1];
+    if (c === '/' && c2 === '/') { while (i < n && src[i] !== '\n') out += ' ', i++; continue; }
+    if (c === '/' && c2 === '*') {
+      out += '  '; i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { out += src[i] === '\n' ? '\n' : ' '; i++; }
+      if (i < n) { out += '  '; i += 2; }
+      continue;
+    }
+    if (c === '\'' || c === '"' || c === '`') {
+      const q = c;
+      out += q; i++;
+      while (i < n) {
+        if (src[i] === '\\') { out += src[i] + (src[i + 1] || ''); i += 2; continue; }
+        if (src[i] === q) { out += src[i]; i++; break; }
+        out += src[i]; i++;
+      }
+      continue;
+    }
+    out += c; i++;
+  }
+  return out;
+}
+
+/** 取函数体（按花括号配对），用于结构判据只扫 openModal 自身 */
+function functionBody(code, sigRe) {
+  const m = sigRe.exec(code);
+  if (!m) return '';
+  const start = code.indexOf('{', m.index);
+  if (start < 0) return '';
+  let depth = 0;
+  for (let i = start; i < code.length; i++) {
+    if (code[i] === '{') depth++;
+    else if (code[i] === '}') { depth--; if (!depth) return code.slice(start, i + 1); }
+  }
+  return code.slice(start);
+}
+
+/**
+ * Q-H05 结构守卫：弹窗必须是「层栈」——openModal 只能在新层节点上写 innerHTML，
+ * 不得整体改写 modal-root（旧单槽实现会让嵌套弹窗销毁父弹窗 DOM 并覆盖 onClose）。
+ * 行为回归由 ui-renderer.test.mjs「嵌套弹窗分层」用例覆盖；本条只保证实现形态不退回单槽。
+ */
+export function scanModalSlot(rel, src) {
+  const code = stripComments(src);
+  const body = functionBody(code, /\bfunction\s+openModal\s*\(/);
+  if (!body) return [];
+  const m = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById\(\s*['"]modal-root['"]\s*\)/.exec(body);
+  if (!m) return [];
+  const re = new RegExp('\\b' + m[1] + '\\.innerHTML\\s*=');
+  if (!re.test(body)) return [];
+  return [{ file: rel, line: 0, why: 'openModal 直接改写 modal-root.innerHTML（单槽弹窗会销毁父弹窗）' }];
+}
+
 function walk(dir, acc) {
   fs.readdirSync(dir, { withFileTypes: true }).forEach((e) => {
     const p = path.join(dir, e.name);
@@ -162,19 +222,43 @@ if (SELFTEST) {
     console.log('[selftest] ' + (pass ? '✅' : '❌') + ' ' + name + '（违规 ' + n + '，期望 ' + want + '）');
     if (!pass) ok = false;
   });
+  // Q-H05：结构判据必须能区分「单槽改写 modal-root」与「新层节点 appendChild」
+  const slotCases = [
+    ['单槽：openModal 改写 modal-root.innerHTML → 违规',
+      "function openModal(h){ const root = document.getElementById('modal-root'); root.innerHTML = '<div class=\"modal\">' + h + '</div>'; }", 1],
+    ['层栈：新层写 innerHTML + appendChild → 合规',
+      "function openModal(h){ const root = document.getElementById('modal-root'); const el = document.createElement('div'); el.innerHTML = h; root.appendChild(el); }", 0],
+    ['注释里的旧写法不算违规',
+      "/* root.innerHTML = h */ function openModal(h){ const el = document.createElement('div'); el.innerHTML = h; }", 0]
+  ];
+  slotCases.forEach(([name, code, want]) => {
+    const n = scanModalSlot('fake.js', code).length;
+    const pass = n === want;
+    console.log('[selftest] ' + (pass ? '✅' : '❌') + ' ' + name + '（违规 ' + n + '，期望 ' + want + '）');
+    if (!pass) ok = false;
+  });
   console.log('[selftest] ' + (ok ? '弹窗契约判据可区分合规与违规' : '判据失效'));
   process.exit(ok ? 0 : 1);
 }
 
 const files = walk(path.join(ROOT, 'js'), []);
 const violations = [];
+const slotViolations = [];
 files.forEach((rel) => {
-  violations.push(...scanFile(rel, fs.readFileSync(path.join(ROOT, rel), 'utf8')));
+  const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  violations.push(...scanFile(rel, src));
+  slotViolations.push(...scanModalSlot(rel, src));
 });
 if (violations.length) {
   console.error('弹窗 Promise 契约：' + violations.length + ' 处自建 Promise 的 openModal 没有 onClose');
   violations.forEach((v) => console.error('  ✗ ' + v.file + ':' + v.line + '  ' + v.why));
   console.error('修法：传第 3 个参数 `() => resolve(null)`，并在 settle 之前不要先 closeModal（resolve 幂等）。');
+  process.exit(1);
+}
+if (slotViolations.length) {
+  console.error('弹窗层栈契约：' + slotViolations.length + ' 处 openModal 退回单槽实现');
+  slotViolations.forEach((v) => console.error('  ✗ ' + v.file + ':' + v.line + '  ' + v.why));
+  console.error('修法：openModal 只在新层节点上写 innerHTML 并 appendChild；closeModal 从栈顶弹出并恢复父层。');
   process.exit(1);
 }
 console.log('弹窗 Promise 契约通过 ✅：扫描 ' + files.length + ' 个文件，0 处悬挂弹窗');
