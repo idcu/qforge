@@ -15,29 +15,24 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const MAGIC = 'SQLite format 3\u0000';
   const MAX_DEPTH = 64;
   const MAX_ROWS = 2000000;
   const MAX_PAYLOAD = 64 * 1024 * 1024;
-
   class SqliteReadError extends Error {
     constructor(message) {
       super('SQLite 读取失败：' + message);
       this.name = 'SqliteReadError';
     }
   }
-
   function readU16(bytes, off) {
     if (off + 2 > bytes.length) throw new SqliteReadError('越界读取 u16 @' + off);
     return (bytes[off] << 8) | bytes[off + 1];
   }
-
   function readU32(bytes, off) {
     if (off + 4 > bytes.length) throw new SqliteReadError('越界读取 u32 @' + off);
     return (bytes[off] * 0x1000000) + (bytes[off + 1] << 16) + (bytes[off + 2] << 8) + bytes[off + 3];
   }
-
   /** SQLite varint（1..9 字节；第 9 字节占满 8 位） */
   function readVarint(bytes, off) {
     let value = 0;
@@ -51,13 +46,11 @@
     }
     throw new SqliteReadError('varint 超过 9 字节 @' + off);
   }
-
   function stripSqlComments(sql) {
     return String(sql || '')
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/--[^\n]*/g, '');
   }
-
   /** 把 CREATE TABLE 定义拆成列名（只取顶层逗号；跳过表约束；先剥离 SQL 注释） */
   function columnsFromSql(sql) {
     const text = stripSqlComments(sql);
@@ -293,6 +286,11 @@
       return row;
     }
 
+    /**
+     * 深度优先遍历表 B-tree。
+     * Q-L10：`onRow` 返回 false 表示「已够用，停止遍历」——以前超过行上限只是不再收集，
+     * 仍把整棵 B-tree 走完（大表等于全表扫一遍再把结果丢掉）。
+     */
     function walkTable(rootPage, columns, onRow, depth, pkIndex) {
       if (depth > MAX_DEPTH) throw new SqliteReadError('B-tree 递归过深');
       const info = pageInfo(rootPage);
@@ -302,16 +300,17 @@
           const sz = readVarint(bytes, cell);
           const rowid = readVarint(bytes, sz.next);
           const payload = readPayload(rowid.next, sz.value);
-          onRow(makeRow(parseRecord(payload), columns, rowid.value, pkIndex), rowid.value);
+          if (onRow(makeRow(parseRecord(payload), columns, rowid.value, pkIndex), rowid.value) === false) return false;
         }
-        return;
+        return true;
       }
       for (let i = 0; i < info.cellCount; i++) {
         const cell = cellOffset(info, i);
         const child = readU32(bytes, cell);
-        walkTable(child, columns, onRow, depth + 1, pkIndex);
+        if (walkTable(child, columns, onRow, depth + 1, pkIndex) === false) return false;
       }
-      if (info.rightChild) walkTable(info.rightChild, columns, onRow, depth + 1, pkIndex);
+      if (info.rightChild && walkTable(info.rightChild, columns, onRow, depth + 1, pkIndex) === false) return false;
+      return true;
     }
 
     const master = [];
@@ -342,13 +341,21 @@
         return [];
       }
       const rows = [];
+      const limit = opts.limit || MAX_ROWS;
       let truncated = false;
       walkTable(table.rootPage, table.columns, function (row, rowid) {
-        if (rows.length >= (opts.limit || MAX_ROWS)) { truncated = true; return; }
+        if (rows.length >= limit) { truncated = true; return false; }
         row.__rowid = rowid;
         rows.push(row);
+        return true;
       }, 0, table.pkIndex);
-      if (truncated && opts.required) throw new SqliteReadError('表 ' + name + ' 行数超过上限');
+      if (truncated) {
+        // Q-L10：截断必须是显式事实（以前只在 required 时抛错，其余调用静默丢行）。
+        if (opts.required) throw new SqliteReadError('表 ' + name + ' 行数超过上限');
+        console.warn('[SqliteReader] 表 ' + name + ' 超过行上限 ' + limit + '，已截断（结果标记 truncated）');
+      }
+      // 非枚举属性：不改变数组语义（length/遍历/JSON 都不受影响），只给调用方一个可见信号
+      Object.defineProperty(rows, 'truncated', { value: truncated, enumerable: false });
       return rows;
     }
 

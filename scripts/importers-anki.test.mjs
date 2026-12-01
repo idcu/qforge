@@ -99,6 +99,12 @@ section('SQLite 只读：Legacy2 取 anki21、UTF-16、深分页/freelist/被删
   const ids = new Set(notes.map((r) => r.id));
   eq(ids.has(201), false, '被删记录（id 201）不出现');
   ok(String(notes[0].flds).length > 80000, 'overflow 长字段完整读取（' + String(notes[0].flds).length + ' 字符）');
+  eq(notes.truncated, false, 'Q-L10-a 完整读取时 truncated=false');
+  // Q-L10：超过行上限要「够了就停」，并把截断变成可见事实（以前静默丢行且照样走完整棵树）
+  const head = db.readTable('notes', { limit: 3 });
+  eq(head.length, 3, 'Q-L10-a limit=3 只返回 3 行');
+  eq(head.truncated, true, 'Q-L10-a 截断标记可观测（result.truncated=true）');
+  eq(head[0].id, notes[0].id, 'Q-L10-a 截断按 B-tree 顺序取头部，与全量读取一致');
 }
 
 section('.apkg 探针（真实解析结果与导入器一致）');

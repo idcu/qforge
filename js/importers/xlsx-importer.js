@@ -6,9 +6,7 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   let cached = null;
-
   /* XML 解析错误前缀沿用 qforge 原有文案（模块不感知业务标签） */
   const XmlLite = {
     parse(text) {
@@ -25,7 +23,6 @@
       }
     }
   };
-
   function reader() {
     if (cached) return cached;
     const X = global.__idcuXlsx;
@@ -38,11 +35,9 @@
     });
     return cached;
   }
-
   /* 兼容导出：仍按原来的入参形态暴露解析原语 */
   function resolveAllSheets(entries) { return reader().listSheets(entries); }
   function sheetToRows(xmlText, shared) { return reader().parseSheetRows(xmlText, shared); }
-
   async function parse(input) {
     const buf = input.arrayBuffer;
     if (!buf) throw new Error('未读取到文件内容');
@@ -84,6 +79,5 @@
     if (sheets.length && !used) throw new Error('工作簿里没有可识别的题目工作表（表头需含「题目/题干」列）');
     return { questions: questions, warnings: warnings, format: 'xlsx' };
   }
-
   QB.XlsxImporter = { parse: parse, exts: ['xlsx'], resolveAllSheets, sheetToRows };
 })(window);

@@ -1,13 +1,14 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const BLANK_MARKER = /_{2,}|＿{2,}|（\s*）|\(\s*\)|【\s*】|\[\s*\]/;
-
   const RE_Q_NUM = /^\s*(\d+)\s*[.、．)）:：]\s*(.*)$/;
   const RE_Q_PAREN = /^\s*[（(]\s*(\d+)\s*[）)]\s*(.*)$/;
   const RE_Q_CN = /^\s*第\s*(\d+)\s*题\s*[.、．:：]?\s*(.*)$/;
   const RE_OPTION = /^\s*([A-Ha-h])\s*[.、．)）:：]\s*(.+)$/;
+  // 空格分隔选项（Q-M15b）：`A 选项文本`。仅在「本块已有选项」或「字母是下一个期望字母」时采用，
+  // 避免把题干续行里的「A 股…」「B 超…」误当选项。
+  const RE_OPTION_SPACE = /^\s*([A-Ha-h])[\s　]+(\S.*)$/;
   const RE_ANSWER = /^\s*(?:答案|参考答案|正确答案)\s*[:：]\s*(.*)$/;
   // 解析类标记（解析/解题思路/考点/释义…）由 QB.Adapters.matchAnalysisMarker 统一识别，
   // 避免与导入表头别名维护两套清单（见 adapters.js ANALYSIS_FIELDS）。
@@ -24,7 +25,6 @@
   // 材料题内联标记必须带括号：题干中「材料/综合」字样极常见（如「购入材料一批」），
   // 裸词误判风险高；权威导出恒为 [材料题]（见 SPEC-material-m2-plan §3.1/§3.4）。
   const RE_TYPE_MATERIAL_INLINE = /[（(【\[]\s*(材料题|综合题|组合题|材料)\s*[）)】\]]/;
-
   /* 材料题（material，M2）行式标记，仅在材料块上下文内生效 */
   const RE_MATERIAL_PREFIX = /^材料\s*[:：]\s*([\s\S]*)$/;
   // (1) / （1） / (1). / (1)、 / (1)： 等小问起始（行首，仅材料块内识别）
@@ -33,7 +33,6 @@
   const RE_CHILD_Q_DASHED = /^\s*(\d+)\s*[-–—]\s*(\d+)\s*[.、．)）:：]?\s*([\s\S]*)$/;
   // 小问分值行（M4）：材料块内、小问上下文中的「分值：25」（归一由 QB.normalizeChildScore）
   const RE_CHILD_SCORE = /^\s*(?:小问分值|分值|分数|score)\s*[:：]\s*(\d+(?:\.\d+)?)\s*分?\s*$/i;
-
   /** 识别小问起始行，返回 {no, rest} 或 null（仅材料块内调用） */
   function matchChildStart(t) {
     let m = RE_CHILD_Q.exec(t);
@@ -42,12 +41,29 @@
     if (m) return { no: parseInt(m[2], 10), rest: m[3] };
     return null;
   }
-
   function matchQuestionStart(t) {
+    // Q-M15a：行首小数（3.14 / 2.5）不是题号。旧实现把「3.14 是圆周率」切成题 3 + 题干「14 …」，
+    // 一道题被拆成两道。判据：分隔符后**无空白**且紧跟数字 → 按小数处理，不算题号。
+    if (/^\s*\d+\s*[.．]\s*\d/.test(t)) return null;
     const m = t.match(RE_Q_NUM) || t.match(RE_Q_PAREN) || t.match(RE_Q_CN);
     return m ? { num: m[1], rest: m[2] || '' } : null;
   }
-
+  /**
+   * 选项行识别（Q-M15b）：带标点分隔恒认；空格分隔只在「本块已有选项」或
+   * 「字母正好是下一个期望字母」时认（见 RE_OPTION_SPACE 注释）。
+   * @param {string} t
+   * @param {Array} options 当前块已有选项
+   * @returns {RegExpMatchArray|null}
+   */
+  function matchOptionLine(t, options) {
+    let m = t.match(RE_OPTION);
+    if (m) return m;
+    m = t.match(RE_OPTION_SPACE);
+    if (!m) return null;
+    const letter = m[1].toUpperCase();
+    const expected = String.fromCharCode(65 + (options ? options.length : 0));
+    return (options && options.length) || letter === expected ? m : null;
+  }
   function extractTypeInline(block) {
     const m = block.stem.match(RE_TYPE_BRACKETED) || block.stem.match(RE_TYPE_PREFIX);
     if (m) {
@@ -55,7 +71,6 @@
       block.stem = block.stem.replace(m[0], '').replace(/^\s*[.、．)）:：]\s*/, '').trim();
     }
   }
-
   /** 材料块开块标记：仅识别带括号的 [材料题]/（综合题）等；命中则置 typeHint='material' */
   function extractMaterialInline(block) {
     const m = block.stem.match(RE_TYPE_MATERIAL_INLINE);
@@ -64,7 +79,6 @@
     block.stem = block.stem.replace(m[0], '').replace(/^\s*[.、．)）:：]\s*/, '').trim();
     return true;
   }
-
   function guessType(block) {
     if (block.typeHint) return block.typeHint;
     if (block.options.length) {
@@ -75,7 +89,6 @@
     if (QB.parseBoolean(block.answer) !== null) return 'judge';
     return 'essay';
   }
-
   function blockToRaw(block) {
     const type = guessType(block);
     return {
@@ -92,7 +105,6 @@
       score: block.score || 0
     };
   }
-
   /**
    * 文本行 → 题目块
    * 第一道题号之前的内容（文档标题/导出信息/前言）自动忽略。
@@ -100,7 +112,6 @@
   function newBlock(stem) {
     return { stem: stem || '', options: [], answer: '', analysis: '', category: '', difficulty: 0, tags: [], score: 0, typeHint: '' };
   }
-
   /**
    * 行 → 题目块。
    * 普通题：题号开块，元数据/选项/续行归属当前块。
@@ -116,7 +127,9 @@
     let collectingMaterial = false;
     let parentAnalysisOpen = false; // 父题解析已开始：小问前的续行归父题解析（多行合并文本）
     let lastChildNo = 0;
-
+    // Q-M15c：上一行「答案之后被并入解析」的纯文本行。若紧跟着出现「A. …」这种新题块选项，
+    // 说明它是下一道（无题号）题的题干，需要从解析里退回。
+    let plainLine = null;
     const pushNormal = () => {
       if (cur && (cur.stem || cur.options.length)) blocks.push(cur);
       cur = null;
@@ -141,17 +154,14 @@
       cur = newBlock(rest.trim());
       extractTypeInline(cur);
     };
-
     lines.forEach((raw) => {
       const t = String(raw || '').trim();
       if (!t) return;
-
       /* ---- 材料块上下文 ---- */
       if (mb) {
         // 1) 小问起始（优先于 RE_Q_PAREN，否则 (n) 会被当成普通新题）
         const child = matchChildStart(t);
         if (child) { openChild(child.no, child.rest); return; }
-
         // 2) 下一个顶层题号（2. / 2、 / 第N题；裸 (n) 不算）→ 材料块收尾后走普通开块
         const topM = t.match(RE_Q_NUM) || t.match(RE_Q_CN);
         if (topM) {
@@ -170,11 +180,9 @@
           }
           return;
         }
-
         // 3) 材料标记行
         const mm = t.match(RE_MATERIAL_PREFIX);
         if (mm) { collectingMaterial = true; parentAnalysisOpen = false; if (mm[1].trim()) mb.material += (mb.material ? '\n' : '') + mm[1].trim(); return; }
-
         // 4) 已进入小问：分值/答案/解析/分类/选项等归属当前小问
         if (cur) {
           const sm = t.match(RE_CHILD_SCORE);
@@ -183,7 +191,7 @@
           if (m) { cur.answer = m[1].trim(); return; }
           const am = QB.Adapters.matchAnalysisMarker(t);
           if (am) { cur.analysis = QB.Adapters.appendAnalysis(cur.analysis, am.label, am.text); return; }
-          m = t.match(RE_OPTION);
+          m = matchOptionLine(t, cur.options);
           if (m && cur.options.length < 26) { cur.options.push({ letter: m[1].toUpperCase(), text: m[2].trim() }); return; }
           // 材料块内小问不单独设分类/难度/标签（继承父题）；这些行出现在此忽略
           if (RE_CATEGORY.test(t) || RE_DIFFICULTY.test(t) || RE_TAGS.test(t)) return;
@@ -191,7 +199,6 @@
           else cur.stem = cur.stem ? cur.stem + ' ' + t : t;
           return;
         }
-
         // 5) 还没有小问：父题元数据（分类/难度/标签/解析）在小问出现前可识别；
         //    小问开始后这些行被忽略（子问继承父题）
         let pm = t.match(RE_CATEGORY);
@@ -202,13 +209,11 @@
         if (pm) { parentAnalysisOpen = false; mb.tags = QB.Adapters.normalizeTags(pm[1].trim()); return; }
         const am = QB.Adapters.matchAnalysisMarker(t);
         if (am) { mb.analysis = QB.Adapters.appendAnalysis(mb.analysis, am.label, am.text); parentAnalysisOpen = true; return; }
-
         // 父题解析已开始且尚未进入小问：多行合并解析的续行归父题（如「【释义】…」分段）
         if (parentAnalysisOpen) {
           mb.analysis = mb.analysis ? mb.analysis + '\n' + t : t;
           return;
         }
-
         // 其余行归入材料（无「材料：」标记时容错并警告一次）
         if (!collectingMaterial) {
           collectingMaterial = true;
@@ -217,7 +222,6 @@
         mb.material += (mb.material ? '\n' : '') + t;
         return;
       }
-
       /* ---- 普通模式（与旧逻辑等价） ---- */
       const qs = matchQuestionStart(t);
       if (qs) {
@@ -240,35 +244,54 @@
       // 首道题号之前的前言（Markdown 标题、导出时间等）不计入题目
       if (!started) return;
       if (!cur) cur = newBlock('');
-
       let m = t.match(RE_ANSWER);
-      if (m) { cur.answer = m[1].trim(); return; }
+      if (m) { cur.answer = m[1].trim(); plainLine = null; return; }
       const am = QB.Adapters.matchAnalysisMarker(t);
-      if (am) { cur.analysis = QB.Adapters.appendAnalysis(cur.analysis, am.label, am.text); return; }
+      if (am) { cur.analysis = QB.Adapters.appendAnalysis(cur.analysis, am.label, am.text); plainLine = null; return; }
       m = t.match(RE_CATEGORY);
-      if (m) { cur.category = m[1].trim(); return; }
+      if (m) { cur.category = m[1].trim(); plainLine = null; return; }
       m = t.match(RE_DIFFICULTY);
-      if (m) { cur.difficulty = QB.Adapters.normalizeDifficulty(m[1].trim()); return; }
+      if (m) { cur.difficulty = QB.Adapters.normalizeDifficulty(m[1].trim()); plainLine = null; return; }
       m = t.match(RE_TAGS);
-      if (m) { cur.tags = QB.Adapters.normalizeTags(m[1].trim()); return; }
-      m = t.match(RE_OPTION);
-      if (m && cur.options.length < 26) {
-        cur.options.push({ letter: m[1].toUpperCase(), text: m[2].trim() });
-        return;
+      if (m) { cur.tags = QB.Adapters.normalizeTags(m[1].trim()); plainLine = null; return; }
+      m = matchOptionLine(t, cur.options);
+      if (m) {
+        const letter = m[1].toUpperCase();
+        // Q-M15c：本块已有答案与选项，又出现「A. …」→ 这是下一道（无题号）题的选项。
+        // 旧实现会把它当成上一题的重复 A 选项，且上一题的解析被下一题题干污染。
+        if (cur.answer && plainLine !== null && letter === 'A') {
+          const stem = plainLine || '';
+          if (stem) {
+            // 从解析尾部退回这一行（marker 追加的多行不受影响：plainLine 只记纯续行）
+            cur.analysis = cur.analysis === stem ? ''
+              : cur.analysis.slice(0, cur.analysis.length - stem.length - 1);
+          }
+          pushNormal();
+          cur = newBlock(stem);
+          extractTypeInline(cur);
+          cur.options.push({ letter: letter, text: m[2].trim() });
+          plainLine = null;
+          return;
+        }
+        if (cur.options.length < 26) {
+          cur.options.push({ letter: letter, text: m[2].trim() });
+          plainLine = null;
+          return;
+        }
       }
       // 续行
       if (cur.answer) {
         cur.analysis = cur.analysis ? cur.analysis + '\n' + t : t;
+        plainLine = t;
       } else {
         cur.stem = cur.stem ? cur.stem + ' ' + t : t;
+        plainLine = null;
       }
     });
-
     if (mb) closeMaterial();
     pushNormal();
     return blocks;
   }
-
   /** 题目块 → 标准题目（复用 Adapters.toStandard，聚合逐题警告） */
   function blocksToQuestions(blocks) {
     const questions = [];
@@ -297,7 +320,6 @@
     });
     return { questions, warnings };
   }
-
   QB.LineParser = {
     parseLines: parseLines,
     blocksToQuestions: blocksToQuestions,

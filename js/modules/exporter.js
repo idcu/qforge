@@ -11,9 +11,7 @@
   'use strict';
   const QB = (global.QB = global.QB || {});
   const F = QB.ExporterFormats;
-
   /* ---------------- 收集导出对象 ---------------- */
-
   /** 统一题集载荷：{ kind, bank, entries:[{question, meta}] } */
   const KINDS = {
     bank: {
@@ -48,9 +46,7 @@
       }
     }
   };
-
   /* ---------------- 纯函数入口（可测试） ---------------- */
-
   async function collect(kind, bank) {
     const def = KINDS[kind];
     if (!def) throw new Error('不支持的导出对象：' + kind);
@@ -63,16 +59,12 @@
     const entries = await def.collect(bank);
     return { kind: kind, bank: bank, entries: entries };
   }
-
   /* ---------------- C026 批注总量预算 ---------------- */
-
   // 只有这些格式会携带 annotation（CSV/Markdown/XLSX/DOCX/TXT 本来就不写该字段）
   const ANNOTATION_FORMATS = { qbk: true, json: true, html: true };
-
   function payloadQuestions(payload) {
     return ((payload && payload.entries) || []).map((e) => e.question);
   }
-
   /** 去掉题集里所有批注，返回新载荷（不修改原对象；本机数据完全不动） */
   function stripAnnotations(payload) {
     return {
@@ -85,7 +77,24 @@
       })
     };
   }
-
+  /** Q-M17：分享默认「仅题面」——剥离答案/解析/批注，递归材料题子问题（不修改原对象；本机数据不动） */
+  function stripAnswers(payload) {
+    const strip = (q) => {
+      const item = Object.assign({}, q);
+      delete item.answer;
+      delete item.blanks;
+      delete item.reference_answer;
+      delete item.analysis;
+      delete item.annotation;
+      if (Array.isArray(q.children)) item.children = q.children.map(strip);
+      return item;
+    };
+    return {
+      kind: payload.kind,
+      bank: payload.bank,
+      entries: (payload.entries || []).map((e) => ({ question: strip(e.question), meta: e.meta }))
+    };
+  }
   /**
    * 导出前的批注总量闸门（导出前提示 + 明确处理方式）：
    *   - 未超限：原样返回；
@@ -114,14 +123,31 @@
     if (!proceed) return { ok: false, canceled: true, payload: payload, omitted: false, budget: check };
     return { ok: true, payload: stripAnnotations(payload), omitted: true, budget: check };
   }
-
+  /* M14：填空各空以「；」连接，回导按 /[；;|、]/ 切分——答案自带这些字符时往返可能被拆成多空。
+     只在导出前提示，不改格式（JSON/.qbk 保留 blanks 数组，无歧义，不提示）。 */
+  const FILL_SEP_RE = /[；;|、]/;
+  const FILL_TEXT_FORMATS = { txt: true, csv: true, xlsx: true, docx: true, md: true };
+  function fillSeparatorCount(payload) {
+    let n = 0;
+    const check = (q) => {
+      if (!q) return;
+      if (q.type === 'fill') {
+        const parts = Array.isArray(q.blanks) && q.blanks.length
+          ? q.blanks.map((b) => (b && typeof b === 'object' ? b.answer : b))
+          : [q.answer];
+        if (parts.some((x) => FILL_SEP_RE.test(String(x == null ? '' : x)))) n++;
+      }
+      (q.children || []).forEach(check);
+    };
+    (payload.entries || []).forEach((e) => check(e.question));
+    return n;
+  }
   function buildContent(formatId, payload) {
     const fmt = F.FORMATS.find((f) => f.id === formatId);
     if (!fmt) throw new Error('不支持的导出格式：' + formatId);
     if (fmt.async) throw new Error('该格式为异步构建，请用 buildAsync：' + formatId);
     return { content: fmt.build(payload), ext: fmt.ext, mime: fmt.mime };
   }
-
   /**
    * 同步/异步格式统一入口（qbk 需读 IndexedDB）
    * @param {Object} [opts] 透传给格式构建器；仅 buildQBK 识别 opts.distribute（分发题包）
@@ -139,9 +165,7 @@
       manifest: (r && r.manifest) || null
     };
   }
-
   /* ---------------- 浏览器外壳 ---------------- */
-
   function download(filename, mime, content) {
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -153,7 +177,6 @@
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-
   function chooseFormat(count, kindLabel, allowedIds, unit, kindId, returnFocusTo) {
     unit = unit || '题';
     const formats = F.FORMATS.filter((f) =>
@@ -184,7 +207,6 @@
       );
     });
   }
-
   /**
    * 完整导出流程：收集 → 选格式 → 构建 → 下载
    * @param {{kind:string, bank:Object}} opts
@@ -193,7 +215,6 @@
     const def = KINDS[opts.kind];
     if (!def) { QB.UIPort.toast('不支持的导出对象', 'err'); return null; }
     if (!opts.bank) { QB.UIPort.toast('请先选择题库', 'err'); return null; }
-
     let payload;
     try {
       payload = await collect(opts.kind, opts.bank);
@@ -202,11 +223,9 @@
       return null;
     }
     if (!payload.entries.length) { QB.UIPort.toast(def.label + '为空，无可导出内容', 'err'); return null; }
-
     const unit = def.unit || '题';
     const formatId = await chooseFormat(payload.entries.length, def.label, def.formats, unit, opts.kind, opts.trigger);
     if (!formatId) return null;
-
     // C026：批注总量超限 → 导出前确认（不含批注继续 / 取消去清理），不静默丢批注
     const gate = await ensureAnnotationBudget(formatId, payload);
     if (!gate.ok) {
@@ -215,7 +234,11 @@
     }
     payload = gate.payload;
     if (gate.omitted) QB.UIPort.toast('批注总量超限，已按确认省略批注导出（本机批注不变）', 'err');
-
+    // M14：只提示不改格式——文本/表格格式的答案行是字符串，含分隔符时回导可能被拆成多个空
+    if (FILL_TEXT_FORMATS[formatId]) {
+      const n = fillSeparatorCount(payload);
+      if (n) QB.UIPort.toast('有 ' + n + ' 道填空题答案含「；;|、」，回导时可能被拆成多个空；本次仅提示，不改变导出格式', 'info');
+    }
     let built;
     try {
       built = await buildAsync(formatId, payload);
@@ -231,7 +254,6 @@
     if (built.missing) QB.UIPort.toast('有 ' + built.missing + ' 张引用图片缺失（未找到本地资产），仅导出占位标记', 'err');
     return { kind: opts.kind, format: formatId, count: payload.entries.length, filename: filename, assetCount: built.assetCount };
   }
-
   /**
    * 分发题包信息弹窗：版本/作者/描述
    * @param {'download'|'share'} [mode] share 模式只生成回链/分享码，不下载
@@ -252,6 +274,10 @@
         '<div><label class="qe-label">作者（可选）</label><input id="pkg-author" placeholder="留空则不署名" /></div></div>' +
         '<label class="qe-label">描述（可选）</label>' +
         '<input id="pkg-desc" value="' + QB.escapeHtml(bank.description || '') + '" />' +
+        (share
+          ? '<div class="checkbox-row"><input type="checkbox" id="pkg-with-answers">' +
+            '<label for="pkg-with-answers">包含答案（含解析与批注；默认不勾选＝仅题面）</label></div>'
+          : '') +
         '<div class="modal-actions"><button class="btn btn-ghost" data-action="modal-cancel">取消</button>' +
         (share ? '' : '<button class="btn btn-ghost" data-action="pkg-preview">只读预览</button>') +
         '<button class="btn" data-action="modal-ok">' + (share ? '生成分享链接/码' : '导出题包') + '</button></div>',
@@ -259,7 +285,9 @@
           const readInfo = () => ({
             version: (modal.querySelector('#pkg-version').value || '').trim() || '1.0.0',
             author: (modal.querySelector('#pkg-author').value || '').trim(),
-            description: (modal.querySelector('#pkg-desc').value || '').trim()
+            description: (modal.querySelector('#pkg-desc').value || '').trim(),
+            // Q-M17：默认 false（仅题面）；只有显式勾选才把答案/解析/批注打进题包
+            withAnswers: share ? !!modal.querySelector('#pkg-with-answers').checked : undefined
           });
           modal.querySelector('[data-action="modal-cancel"]').onclick = () => { byButton = true; QB.UIPort.closeModal(); resolve(null); };
           const preview = modal.querySelector('[data-action="pkg-preview"]');
@@ -272,7 +300,6 @@
       );
     });
   }
-
   /** 只读预览：复用分享页（自包含 HTML，不联网、不上传），在新标签页打开 */
   async function openPreview(payload) {
     if (!QB.SharePage) { QB.UIPort.toast('分享页模块未加载', 'err'); return false; }
@@ -298,7 +325,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     return true;
   }
-
   /**
    * 分发公共步骤：收集 → 填题包信息 → 构建 qbk（distribute:true，含 manifest.json）
    * distributeFlow 与 shareFlow 共用，禁止各自复制一套 collect/buildAsync。
@@ -309,7 +335,6 @@
     const def = KINDS[kind];
     if (!def) { QB.UIPort.toast('不支持的导出对象', 'err'); return null; }
     if (!bank) { QB.UIPort.toast('请先选择题库', 'err'); return null; }
-
     let payload;
     try {
       payload = await collect(kind, bank);
@@ -318,7 +343,6 @@
       return null;
     }
     if (!payload.entries.length) { QB.UIPort.toast(def.label + '为空，无可导出内容', 'err'); return null; }
-
     // C026：分发题包 / 分享页都携带批注 → 同样先确认（超限时不含批注继续或取消）
     const gate = await ensureAnnotationBudget('qbk', payload);
     if (!gate.ok) {
@@ -327,11 +351,11 @@
     }
     payload = gate.payload;
     if (gate.omitted) QB.UIPort.toast('批注总量超限，已按确认省略批注导出（本机批注不变）', 'err');
-
     const info = await askPackageInfo(bank, payload.entries.length, trigger, mode);
     if (!info) return null;
     if (info.preview) return { preview: true, payload };
-
+    // Q-M17：分享默认仅题面（剥离答案/解析/批注，递归子问题）；分发题包与普通导出不受影响
+    if (mode === 'share' && !info.withAnswers) payload = stripAnswers(payload);
     try {
       const built = await buildAsync('qbk', payload, {
         distribute: true,
@@ -345,7 +369,6 @@
       return null;
     }
   }
-
   /**
    * 分发题包流程：收集 → 填题包信息 → 构建（含 manifest.json）→ 下载；也可只生成只读预览
    * @param {{bank:Object, kind?:string}} opts
@@ -370,7 +393,6 @@
       bytes: built.content.byteLength, assetCount: built.assetCount, manifest: built.manifest
     };
   }
-
   /** 复制到剪贴板：成功返回 true；不可用/被拒返回 false（由调用方降级为手动复制） */
   async function copyText(text) {
     try {
@@ -381,7 +403,6 @@
     } catch (e) { /* 用户拒绝或非安全上下文，走手动复制 */ }
     return false;
   }
-
   /** 分享结果弹窗：manifest（packageId/version/checksum）+ 回链 + 粘贴码，双形态可复制 */
   function showShareOptions(bank, prep, code, link, tooLong, returnFocusTo) {
     const esc = QB.escapeHtml;
@@ -393,6 +414,9 @@
       '<h3>分享题包 · ' + esc(bank.name) + '</h3>' +
       '<p class="li-meta">已生成自包含 .qbk（' + count + ' 题' + imgNote + '，' + kb + ' KB）。' +
       '对方打开回链或粘贴分享码即可离线导入：无账号、不访问服务器。</p>' +
+      (prep.info && prep.info.withAnswers === false
+        ? '<p class="li-meta">本次为「仅题面」分享：不含答案、解析与批注，对方可练习/自测，但无法自动判分。</p>'
+        : '') +
       '<p class="li-meta">题包 <code>' + esc(m.packageId || '') + '</code> · v' + esc(m.version || '') +
       ' · 校验和 <code>' + esc(m.checksum || '') + '</code></p>' +
       (tooLong
@@ -426,7 +450,6 @@
       returnFocusTo
     );
   }
-
   /**
    * 分享流程：与分发共用 prepareDistribution，构建后不下载，改为生成 #share 回链 + 粘贴码
    * R-19：编码（Base64 约 1.33× 放大）之前先用字节数精确估算回链字符数；
@@ -438,7 +461,6 @@
     const prep = await prepareDistribution((opts && opts.kind) || 'bank', opts && opts.bank, opts && opts.trigger, 'share');
     if (!prep) return null;
     if (prep.preview) { await openPreview(prep.payload); return { preview: true }; }
-
     const base = (typeof location !== 'undefined' && location.href) ? location.href : '';
     const softLimit = (QB.CONFIG.LIMITS && QB.CONFIG.LIMITS.SHARE_URL_SOFT_LIMIT) || 64 * 1024;
     const estimatedChars = QB.ShareLink.estimateChars(prep.built.content.byteLength) +
@@ -455,7 +477,6 @@
         return null;
       }
     }
-
     const code = QB.ShareLink.encode(prep.built.content);
     const link = QB.ShareLink.buildLink(base, code);
     const tooLong = link.length > softLimit;
@@ -464,14 +485,15 @@
       kind: 'share', format: 'qbk', count: prep.payload.entries.length,
       bytes: prep.built.content.byteLength, assetCount: prep.built.assetCount,
       code: code, link: link, tooLong: tooLong, estimatedChars: estimatedChars,
+      withAnswers: !!(prep.info && prep.info.withAnswers),
       manifest: prep.built.manifest
     };
   }
-
   QB.Exporters = {
     KINDS, FORMATS: F.FORMATS, collect, buildContent, buildAsync, openFlow, download,
     ensureAnnotationBudget,
     distributeFlow, shareFlow, openPreview,
+    _stripAnswers: stripAnswers, _fillSeparatorCount: fillSeparatorCount,
     _toPlain: F.toPlain, _toTable: F.toTable, _toDocLines: F.toDocLines, _historyToTable: F.historyToTable,
     _packageFilename: F.packageFilename
   };

@@ -6,7 +6,6 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   async function parse(input) {
     if (!input || !input.arrayBuffer) throw new Error('题库包内容为空');
     const bundle = await QB.Qbk.parseBundle(input.arrayBuffer, { jsonName: 'bank.json' });
@@ -16,7 +15,7 @@
     } catch (e) {
       throw new Error('题库包内 bank.json 解析失败：' + e.message);
     }
-    const ids = await QB.Assets.putEntries(bundle.assets);
+    const ids = await QB.Assets.putEntries(bundle.assets, input.track);
     // 分发包清单校验（QB.Package 唯一实现）：无 manifest（旧包）零警告、行为不变；
     // 清单损坏/题数或校验和不符**只警告不阻断**（与仓库既有 checksum 规则一致）
     const check = QB.Package.verify(bundle.manifest, bundle.manifestError,
@@ -44,6 +43,5 @@
       })
     };
   }
-
   QB.QbkImporter = { parse: parse, exts: ['qbk'] };
 })(window);

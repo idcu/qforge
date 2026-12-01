@@ -6,10 +6,8 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const parseBool = QB.parseBoolean;
   const normalizeLetters = QB.normalizeLetters;
-
   const TYPE_MAP = {
     判断: 'judge', 判断题: 'judge', 是非题: 'judge', judge: 'judge', true_false: 'judge',
     单选: 'single', 单选题: 'single', 单项选择: 'single', 单项选择题: 'single', single: 'single', single_choice: 'single',
@@ -19,9 +17,7 @@
     简答: 'essay', 简答题: 'essay', 问答: 'essay', 问答题: 'essay', essay: 'essay', 论述题: 'essay',
     材料: 'material', 材料题: 'material', 综合题: 'material', 组合题: 'material', material: 'material'
   };
-
   const BLANK_MARKER = /_{2,}|＿{2,}|（\s*）|\(\s*\)|【\s*】|\[\s*\]/g;
-
   function letterAt(i) { return String.fromCharCode(65 + i); }
   function firstOf() {
     for (let i = 0; i < arguments.length; i++) {
@@ -30,7 +26,6 @@
     }
     return '';
   }
-
   /**
    * 难度归一化：数字 1-5（越界钳制）；中文 易/较易/中/较难/难；缺省 0（未设置）。
    * L-17：数字只在「整串就是一个数（可带 级/档/星）」时采信，中文分支不再把数字当档位——
@@ -50,7 +45,6 @@
     if (/^易$/.test(s)) return 2;
     return 0;
   }
-
   /** 标签归一化：数组或以 、,，;；|/ 分隔的字符串 → 去空去重的字符串数组 */
   function normalizeTags(v) {
     let arr = [];
@@ -64,7 +58,6 @@
     });
     return out;
   }
-
   /* ---------------- 解析类字段合并（公共抽象） ----------------
    * 外部题库常把解释拆成「解析 / 解题思路 / 考点 / 释义」多列或多键；qforge 仅保留
    * 一个 analysis 字段，故导入时统一合并为分段文本：
@@ -78,12 +71,10 @@
     { label: '考点', aliases: ['point', '考点', '考查点', '考察点'] },
     { label: '释义', aliases: ['definition', 'meaning', 'translation', '释义', '译文', '定义', '词义'] }
   ];
-
   /** 表头/键名归一（表头别名与行式标记共用同一口径） */
   function normalizeHeaderName(name) {
     return String(name || '').trim().toLowerCase().replace(/\s/g, '');
   }
-
   // 别名 → 统一标签 的反查表（模块加载时建一次，避免逐题遍历别名表）
   const ANALYSIS_BY_LABEL = {};
   const ANALYSIS_ALIAS_MAP = {};
@@ -97,13 +88,11 @@
       ANALYSIS_RAW_KEYS.push({ key: a, label: f.label });
     });
   });
-
   /** 原始标签（试题解析/思路/译文…）→ 统一分段标签；未知返回 null */
   function analysisFieldOf(rawLabel) {
     const label = ANALYSIS_ALIAS_MAP[normalizeHeaderName(rawLabel)];
     return label ? ANALYSIS_BY_LABEL[label] : null;
   }
-
   /** 行式解析的标记正则：由别名表生成，避免与表头别名两套维护 */
   const ANALYSIS_MARKER_RE = new RegExp(
     '^\\s*(' + ANALYSIS_FIELDS
@@ -113,13 +102,11 @@
       .map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       .join('|') + ')\\s*[:：]\\s*([\\s\\S]*)$'
   );
-
   /** 行式「解析：/解题思路：/释义：…」标记匹配；非标记行返回 null */
   function matchAnalysisMarker(text) {
     const m = String(text === undefined || text === null ? '' : text).match(ANALYSIS_MARKER_RE);
     return m ? { label: m[1], text: m[2] } : null;
   }
-
   /**
    * 合并解析类文本段（唯一实现）。
    * 同标签多段按出现顺序拼成一段；首段若为「解析」不加标签，其余段加「【标签】」。
@@ -141,7 +128,6 @@
       return i === 0 && label === '解析' ? text : '【' + label + '】' + text;
     }).join('\n');
   }
-
   /** 行式解析增量追加：空值/重复文本忽略；首段为解析时不加标签 */
   function appendAnalysis(current, rawLabel, text) {
     const s = String(text === undefined || text === null ? '' : text).trim();
@@ -154,7 +140,6 @@
     if (cur === s || cur.split('\n').some((line) => line.trim() === s || stripLabel(line) === s)) return cur;
     return cur + '\n【' + label + '】' + s;
   }
-
   /** 从松散 JSON 对象收集全部解析类别名键（固定别名键探测，多键合并保留全部内容） */
   function analysisFromRaw(raw) {
     if (!raw || typeof raw !== 'object') return '';
@@ -169,14 +154,12 @@
     pieces.sort((a, b) => ANALYSIS_FIELD_ORDER[a.label] - ANALYSIS_FIELD_ORDER[b.label]);
     return mergeAnalysisPieces(pieces);
   }
-
   /** 统一题型名 → 内部 type */
   function normalizeType(rawType, fallback) {
     if (!rawType) return fallback || '';
     const key = String(rawType).trim();
     return TYPE_MAP[key] || TYPE_MAP[key.toLowerCase()] || fallback || '';
   }
-
   /** 解析选项：支持 ["A.文本"] / [{letter,text}] / ["文本"] */
   function parseOptions(options) {
     if (!Array.isArray(options)) return [];
@@ -197,7 +180,6 @@
     });
     return out.filter((o) => o.text !== '' || out.length <= 2);
   }
-
   /** 判断题答案归一为 正确/错误 */
   function normalizeJudgeAnswer(answer, options) {
     let b = parseBool(answer);
@@ -212,38 +194,39 @@
     if (b === false) return '错误';
     return String(answer === undefined || answer === null ? '' : answer).trim();
   }
-
   /** 填空题答案分段（公共：解析与不一致警告共用同一分隔规则） */
   function splitFillAnswers(answer) {
     return Array.isArray(answer)
       ? answer.map(String).map((s) => s.trim()).filter(Boolean)
       : String(answer || '').split(/[；;|、]/).map((s) => s.trim()).filter(Boolean);
   }
-
   /** 题干空位标记数（公共：与 BLANK_MARKER 唯一口径） */
   function countBlankMarkers(questionText) {
     return (String(questionText || '').match(BLANK_MARKER) || []).length;
   }
-
   /**
    * 解析填空题各空。
    * 空位数与答案数不一致时取**较大值**（旧实现取题干标记数或答案数之一，会静默丢答案/空位）；
    * 不一致由 toStandard 给出警告，由用户核对。
    */
+  /** TXT「空N=」前缀 → 答案本体（Q-M14） */
+  function stripBlankPrefix(s) {
+    return String(s == null ? '' : s).replace(/^\s*空\s*\d+\s*[=＝:：]\s*/, '');
+  }
   function parseBlanks(raw, questionText, answer) {
     if (Array.isArray(raw.blanks) && raw.blanks.length) {
       return raw.blanks.map((b) => {
         if (b && typeof b === 'object') {
           return {
-            answer: String(firstOf(b.answer, b.text, b.value, '')).trim(),
+            answer: stripBlankPrefix(firstOf(b.answer, b.text, b.value, '')).trim(),
             accept: Array.isArray(b.accept) ? b.accept.map(String) : [],
             hint: String(firstOf(b.hint, '')).trim()
           };
         }
-        return { answer: String(b || '').trim(), accept: [], hint: '' };
+        return { answer: stripBlankPrefix(b).trim(), accept: [], hint: '' };
       });
     }
-    const parts = splitFillAnswers(answer);
+    const parts = splitFillAnswers(answer).map(stripBlankPrefix);
     const markerCount = countBlankMarkers(questionText);
     const total = Math.max(markerCount, parts.length, 1);
     const blanks = [];
@@ -252,7 +235,6 @@
     }
     return blanks;
   }
-
   /** 根据选项特征推断题型 */
   function inferType(options, answer, raw) {
     if (Array.isArray(answer) && answer.length > 1) return 'multi';
@@ -263,11 +245,9 @@
     if (!options.length && raw && (raw.reference_answer || raw.参考答案)) return 'essay';
     return options.length ? 'single' : 'judge';
   }
-
   /** 材料题子问题数上下限（见 docs/SPEC-material.md §2.1） */
   const MATERIAL_MIN_CHILDREN = 2;
   const MATERIAL_MAX_CHILDREN = 10;
-
   /**
    * 单个松散对象 → 标准题目
    * @returns {{question:Object, warnings:string[]}}
@@ -275,16 +255,13 @@
   function toStandard(raw) {
     const warnings = [];
     raw = raw || {};
-
     // 材料题：递归标准化每个子问题（仅允许一层，子问题不能再是 material）
     const explicitType = normalizeType(firstOf(raw.type, raw.题型, raw.类型, ''), '');
     if (explicitType === 'material') return toStandardMaterial(raw, warnings);
-
     const stem = String(firstOf(raw.question, raw.题目, raw.题干, raw.问题, raw.stem, raw.content, '')).trim();
     let options = parseOptions(firstOf(raw.options, raw.选项, raw.option) || []);
     let answer = firstOf(raw.answer, raw.答案, raw.正确答案, raw.correct_answer, '');
     const type = normalizeType(firstOf(raw.type, raw.题型, raw.类型, ''), inferType(options, answer, raw)) || 'judge';
-
     const item = {
       type: type,
       question: stem,
@@ -303,7 +280,9 @@
       const annotation = QB.Annotation.normalize(raw.annotation);
       if (annotation) item.annotation = annotation;
     }
-
+    // Q-M14：顶层分值（未设置=0，不新增字段）
+    const ownScore = QB.normalizeChildScore(firstOf(raw.score, raw.分值, ''));
+    if (ownScore > 0) item.score = ownScore;
     if (type === 'judge') {
       item.answer = normalizeJudgeAnswer(answer, options);
       item.options = []; // 判断题统一由渲染层给出「正确/错误」
@@ -327,11 +306,9 @@
     } else if (type === 'essay') {
       item.reference_answer = String(firstOf(raw.reference_answer, raw.参考答案, raw.答案, answer, '')).trim();
     }
-
     if (!stem) warnings.push('缺少题干');
     return { question: item, warnings };
   }
-
   /**
    * 材料题标准化：material 共享材料 + children 递归走 toStandard
    * 子问题不携带独立的 category/difficulty/tags（继承父题）；
@@ -342,7 +319,6 @@
     const stem = String(firstOf(raw.question, raw.题目, raw.题干, raw.问题, raw.stem, '')).trim();
     const rawChildren = Array.isArray(raw.children) ? raw.children
       : (Array.isArray(raw.子问题) ? raw.子问题 : (Array.isArray(raw.questions) ? raw.questions : []));
-
     const item = {
       type: 'material',
       material: material,
@@ -363,7 +339,6 @@
       const annotation = QB.Annotation.normalize(raw.annotation);
       if (annotation) item.annotation = annotation;
     }
-
     rawChildren.forEach((c, i) => {
       const childRaw = c || {};
       const childType = normalizeType(firstOf(childRaw.type, childRaw.题型, childRaw.类型, ''), '');
@@ -383,7 +358,6 @@
       if (score > 0) child.score = score;
       item.children.push(child);
     });
-
     if (!material) warnings.push('材料题缺少共享材料（material）');
     if (item.children.length < MATERIAL_MIN_CHILDREN) {
       warnings.push('材料题子问题不足 ' + MATERIAL_MIN_CHILDREN + ' 个（实际 ' + item.children.length + '）');
@@ -393,7 +367,6 @@
     }
     return { question: item, warnings };
   }
-
   QB.AdaptersNormalize = {
     MATERIAL_MIN_CHILDREN,
     MATERIAL_MAX_CHILDREN,

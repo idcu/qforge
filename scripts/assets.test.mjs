@@ -579,35 +579,41 @@ section('路径级：三选一（真实 UIRenderer + 假 DOM）与 Esc 终态');
   Q2.DB.init();
   const UI2 = Q2.UIRenderer;
 
-  // 只实现 openModal/closeModal 触达的节点能力；Esc 由 closeModal 模拟（app.js 同路径）
+  // 只实现 openModal/closeModal 触达的节点能力；Esc 由 closeModal 模拟（app.js 同路径）。
+  // Q-H05 后弹窗是一层一个 .modal 节点（栈），替身按同样形状实现 appendChild/removeChild，
+  // 按钮表跨层共享（与原单槽替身同口径，测试只关心「当前可见层」暴露了哪些 action）。
   const buttons = {};
-  const fakeModal = {
-    innerHTML: '',
-    offsetParent: null,
+  const makeModal = () => ({
+    className: '', innerHTML: '', hidden: false, offsetParent: null, parentNode: null,
     querySelector(sel) {
-      if (sel === '#mode-over') return { checked: /id="mode-over"[^>]*checked/.test(fakeModal.innerHTML) };
+      if (sel === '#mode-over') return { checked: /id="mode-over"[^>]*checked/.test(this.innerHTML) };
       const m = /data-action="([^"]+)"/.exec(sel);
       if (!m) return null;
       return buttons[m[1]] || (buttons[m[1]] = { onclick: null });
     },
     querySelectorAll() { return []; },
     setAttribute() {},
+    removeAttribute() {},
     focus() {}
-  };
+  });
+  const layers = [];
   const root = {
     hidden: true,
-    innerHTML: '',
     onkeydown: null,
+    get innerHTML() { return layers.map((el) => el.innerHTML).join(''); },
+    set innerHTML(html) {
+      layers.length = 0;
+      if (html) { const el = makeModal(); el.innerHTML = html; layers.push(el); }
+    },
+    appendChild(el) { el.parentNode = root; layers.push(el); return el; },
+    removeChild(el) { const i = layers.indexOf(el); if (i >= 0) layers.splice(i, 1); el.parentNode = null; return el; },
+    querySelector(sel) { return sel === '.modal' ? (layers[layers.length - 1] || null) : null; },
     setAttribute() {},
-    removeAttribute() {},
-    querySelector(sel) {
-      if (sel !== '.modal') return null;
-      fakeModal.innerHTML = this.innerHTML;
-      return fakeModal;
-    }
+    removeAttribute() {}
   };
   const savedDocument = globalThis.document;
   globalThis.document = {
+    createElement() { return makeModal(); },
     getElementById(id) { return id === 'modal-root' ? root : null; },
     activeElement: null,
     body: { contains() { return false; } }
@@ -726,6 +732,46 @@ section('路径级：三选一（真实 UIRenderer + 假 DOM）与 Esc 终态');
   } finally {
     globalThis.document = savedDocument;
   }
+}
+
+section('Q-M16 导入追踪按会话隔离（并发不互删、start 即快照）');
+{
+  QB.Assets.useDriver(QB.Assets.memoryDriver());
+  const pre = await QB.Assets.put(bytes('pre-existing'), 'image/png');
+
+  const tA = QB.Assets.startTracking();
+  const tB = QB.Assets.startTracking();
+  ok(typeof tA === 'number' && tB !== tA, 'startTracking 返回互不相同的 token');
+
+  // A 先写、B 后写：B 的 before 是「start 时」的快照，不会把 A 的写入误判成导入前已有
+  const idA = await QB.Assets.put(bytes('asset-A'), 'image/png', tA);
+  const idB = await QB.Assets.put(bytes('asset-B'), 'image/png', tB);
+  const createdA = await QB.Assets.endTrack(true, tA); // A 解析失败 → 回收
+  eq(createdA.join(','), idA, 'A 只回收自己新建的 id');
+  const idsAfterA = await QB.Assets.ids();
+  ok(idsAfterA.indexOf(idA) < 0, 'A 的新建资产已回收');
+  ok(idsAfterA.indexOf(idB) >= 0, 'B 的资产未被 A 误删（单例实现会互删）');
+  ok(idsAfterA.indexOf(pre) >= 0, '导入前已有资产不受影响');
+  const createdB = await QB.Assets.endTrack(false, tB);
+  eq(createdB.join(','), idB, 'B 正常结束只报告自己的新建');
+
+  // 两会话写入同一内容寻址 id：任一方回收都不得删除（宁可留孤儿）
+  const tC = QB.Assets.startTracking();
+  const tD = QB.Assets.startTracking();
+  const idSame = await QB.Assets.put(bytes('shared-bytes'), 'image/png', tC);
+  const idSame2 = await QB.Assets.put(bytes('shared-bytes'), 'image/png', tD);
+  eq(idSame, idSame2, '同内容两会话得到同一 id');
+  await QB.Assets.endTrack(true, tC);
+  ok((await QB.Assets.ids()).indexOf(idSame) >= 0, '被其它活动会话写过 → 不回收');
+  eq((await QB.Assets.endTrack(false, tD)).join(','), idSame, 'D 仍报告该 id 为本次新建');
+
+  // 兼容：未传 token 且仅有一个活动会话时仍记账；无会话/未知 token 不误删
+  QB.Assets.useDriver(QB.Assets.memoryDriver());
+  const tE = QB.Assets.startTracking();
+  const idE = await QB.Assets.put(bytes('legacy-call'), 'image/png');
+  eq((await QB.Assets.endTrack(false)).join(','), idE, '未传 token 且唯一会话：仍可记账（旧调用点兼容）');
+  eq((await QB.Assets.endTrack(false)).length, 0, '无活动会话时 endTrack 返回空');
+  eq((await QB.Assets.endTrack(false, 999999)).length, 0, '未知 token 返回空（不误删）');
 }
 
 console.log('\n================ 汇总 ================');

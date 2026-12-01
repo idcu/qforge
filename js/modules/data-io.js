@@ -12,9 +12,7 @@
   'use strict';
   const QB = (global.QB = global.QB || {});
   const UI = QB.UIPort;
-
   const ACCEPT = '.json,.csv,.tsv,.txt,.md,.markdown,.xlsx,.docx,.qbk,.apkg,.quizlet';
-
   function pickFile() {
     return new Promise((resolve) => {
       const input = document.createElement('input');
@@ -30,7 +28,6 @@
       input.click();
     });
   }
-
   /**
    * 导入预览
    * @param {string|null} [presetMode] 预选落库方式（G4 重复题包交互选定后带入）：'overwrite' 或 'merge'
@@ -42,7 +39,6 @@
       const stats = result.stats || { byType: {} };
       const rows = QB.CONFIG.TYPES.map((t) =>
         '<tr><td>' + QB.typeLabel(t) + '</td><td>' + (stats.byType[t] || 0) + '</td></tr>').join('');
-
       // 迁移桥接摘要：把「note→card / 多卡历史 / cloze 语义」的丢失项放在预览顶部，而不是只埋在警告里
       const mig = result.meta && result.meta.migration;
       let migHtml = '';
@@ -62,13 +58,11 @@
           ' · 非两列 ' + s.skippedBad + ' · 空 term ' + s.skippedEmpty + ' · 重复 ' + s.skippedDuplicate +
           ' · 全部为 essay（无选项/图片/在线进度）</div>';
       }
-
       const warnHtml = result.warnings && result.warnings.length
         ? '<div class="section-title">校验提示（' + result.warnings.length + '）</div>' +
           '<ul class="warn-list">' + result.warnings.slice(0, 50).map((w) => '<li>' + QB.escapeHtml(w) + '</li>').join('') +
           (result.warnings.length > 50 ? '<div class="li-meta">… 其余省略</div>' : '')
         : '<div class="li-meta" style="margin-top:10px">未发现明显问题。</div>';
-
       UI.openModal(
         '<h3>导入预览</h3>' +
         '<div class="li-meta">目标题库：' + QB.escapeHtml(bank.name) + '　格式：' + QB.escapeHtml(result.format) + '</div>' +
@@ -101,7 +95,6 @@
       );
     });
   }
-
   /**
    * G4：同一题包 id+版本重复导入的显式交互 → 'skip' | 'merge' | 'overwrite'
    * Esc 语义与「跳过」一致（不写入任何题目）：弹窗被 UI.closeModal 关闭时通过 onClose 收口，
@@ -135,7 +128,6 @@
       );
     });
   }
-
   /** 落库成功后更新题库来源（provenance） */
   async function stampSource(bank, source) {
     try {
@@ -144,7 +136,6 @@
       if (updated && updated.updatedAt) bank.updatedAt = updated.updatedAt;
     } catch (e) { /* 来源记录失败（含并发冲突）不影响题目导入 */ }
   }
-
   /**
    * 0 题 / 拒绝导入的可读原因（唯一实现）：
    * 优先取致命 errors（如材料题 <2 小问，整包拒绝），再取 migration.supported=false 的拒绝原因，
@@ -165,7 +156,6 @@
     if (first.indexOf(primary) >= 0 || primary.indexOf(first) >= 0) return primary.length >= first.length ? primary : first;
     return primary + '\n' + first;
   }
-
   /** 0 题且原因可读时弹可停留错误弹窗；无原因时保留旧 toast（D2：拒绝原因不能被吞） */
   function showImportFailure(result, returnFocusTo) {
     const text = importFailureText(result);
@@ -185,7 +175,6 @@
       returnFocusTo
     );
   }
-
   /** 来源弹窗内联展示 0 题原因（不关闭弹窗、不丢用户已输入内容） */
   function showInlineFailure(modal, result) {
     if (!modal || typeof document === 'undefined') return;
@@ -202,7 +191,6 @@
     box.textContent = text;
     box.hidden = text === '未解析出任何题目';
   }
-
   /** P1-12：未落库时回收本次解析新建的图片资产（只删追踪到的「新建」id，既有去重资产不动） */
   async function releaseImportAssets(result) {
     const ids = (result && result.assetIds) || [];
@@ -212,7 +200,6 @@
     }
     result.assetIds = [];
   }
-
   /** 解析结果 → 预览 → 落库（文件/粘贴/拖拽/URL 共用）；source 为来源描述 */
   async function commitImport(bank, result, source, returnFocusTo) {
     // 每条「不落库」出口都回收本次解析写入的图片资产，避免孤儿占配额（P1-12）
@@ -317,12 +304,10 @@
       return reject();
     }
   }
-
   /** File 对象 → 解析（拖拽/选文件共用） */
   async function parseFile(file) {
     return QB.Importers.runImport(file);
   }
-
   /**
    * 分享码 / 回链 → runImport 结果（复用 qbk 导入器，不新建解析链）。
    * ShareLink.decode 只做字符集/前缀/字节上限校验；题包结构仍由 QbkImporter 统一校验。
@@ -332,7 +317,6 @@
     const arrayBuffer = QB.ShareLink.decode(code);
     return QB.Importers.runImport({ name: '分享码.qbk', arrayBuffer: arrayBuffer });
   }
-
   /**
    * 粘贴文本嗅探：不再维护第二条解析链，统一复用导入器注册表。
    *   0) C011：qfshare1: 分享码 / #share= 回链优先走 qbk 导入器；
@@ -397,7 +381,6 @@
       meta: null
     };
   }
-
   /** 选择文件完整流程 */
   async function importFlow(bank, returnFocusTo) {
     if (!bank) { UI.toast('请先创建一个题库', 'err'); return null; }
@@ -405,7 +388,6 @@
     if (!file) return null;
     return importFile(bank, file, undefined, returnFocusTo);
   }
-
   /** 指定 File 的完整流程（拖拽用，kind 区分选文件/拖拽） */
   async function importFile(bank, file, kind, returnFocusTo) {
     if (!bank) { UI.toast('请先创建一个题库', 'err'); return null; }
@@ -420,7 +402,6 @@
     const source = QB.Source.makeSource(kind || QB.Source.KINDS.FILE, { uri: file.name || '' });
     return commitImport(bank, result, source, returnFocusTo);
   }
-
   /** 剪贴板粘贴导入（与文件/拖拽/URL 共用 registry 解析与 commitImport 落库） */
   function importTextFlow(bank, returnFocusTo) {
     if (!bank) { UI.toast('请先创建一个题库', 'err'); return null; }
@@ -471,7 +452,6 @@
       );
     });
   }
-
   /** 网络地址导入弹窗（输入 URL → 拉取 → 同一预览流程） */
   function importUrlFlow(bank, presetUrl, returnFocusTo) {
     if (!bank) { UI.toast('请先创建一个题库', 'err'); return null; }
@@ -510,7 +490,8 @@
               result = await QB.Importers.runImport({
                 name: snapshot.name,
                 text: snapshot.text,
-                arrayBuffer: snapshot.arrayBuffer
+                arrayBuffer: snapshot.arrayBuffer,
+                textEncoding: snapshot.textEncoding
               });
             } catch (e) {
               btn.disabled = false; btn.textContent = '拉取并预览';
@@ -538,7 +519,6 @@
       );
     });
   }
-
   /** 刷新 URL 来源：checksum 相同提示无更新，否则重新拉取并走预览（合并去重） */
   async function refreshUrlFlow(bank, returnFocusTo) {
     const src = bank && bank.source;
@@ -561,7 +541,7 @@
     let result;
     try {
       result = await QB.Importers.runImport({
-        name: snapshot.name, text: snapshot.text, arrayBuffer: snapshot.arrayBuffer
+        name: snapshot.name, text: snapshot.text, arrayBuffer: snapshot.arrayBuffer, textEncoding: snapshot.textEncoding
       });
     } catch (e) {
       UI.toast('解析失败：' + e.message, 'err');
@@ -572,7 +552,6 @@
     });
     return commitImport(bank, result, nextSource, returnFocusTo);
   }
-
   QB.DataIO = {
     pickFile, importFlow, importFile, importTextFlow, importUrlFlow, refreshUrlFlow,
     parsePastedText, parseShareCode, parseFile, commitImport, stampSource,

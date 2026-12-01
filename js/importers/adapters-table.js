@@ -4,9 +4,7 @@
   const {
     toStandard, mergeAnalysisPieces, analysisFieldOf, ANALYSIS_FIELDS, normalizeType, normalizeHeaderName
   } = QB.AdaptersNormalize;
-
   /* ---------------- 表格（CSV / XLSX 共用） ---------------- */
-
   const HEADER_ALIASES = {
     question: ['题目', '题干', '问题', '试题', 'question', 'stem', 'content'],
     type: ['题型', '类型', '题类', 'type'],
@@ -24,22 +22,20 @@
     // 小问分值（M4）：仅表头明确为「小问分值/小问分数」才识别，避免误吞普通「分值」列
     childScore: ['小问分值', '小问分数', 'childscore', 'child_score']
   };
-
   function matchHeader(name) {
     const n = normalizeHeaderName(name);
     if (!n) return null;
     for (const key in HEADER_ALIASES) {
       if (HEADER_ALIASES[key].some((a) => a.toLowerCase() === n)) return key;
     }
-    // 选项列 A..H
-    const om = n.match(/^(?:选项|option)?([a-h])$/);
+    // 选项列 A..Z（Q-M14）
+    const om = n.match(/^(?:选项|option)?([a-z])$/);
     if (om) return 'option:' + om[1].toUpperCase();
     return null;
   }
-
   /**
    * 表格行（二维数组）→ 标准题目[]
-   * 表头需含「题目」列；选项可拆成「选项A..H」多列，或合并在一列。
+   * 表头需含「题目」列；选项可拆成「选项A..Z」多列，或合并在一列。
    * 材料题（M2-B）：表头含「材料」「小问」两列时启用多行块——
    *   块首行（材料列非空或题型=材料题）+ N 个带「小问」序号的小问行，
    *   遇下一道普通题行（两列皆空）或新块首行收块（见 SPEC-material-m2-plan §4）。
@@ -49,12 +45,10 @@
     const warnings = [];
     const questions = [];
     if (!rows || rows.length < 2) return { questions, warnings: ['表格为空或缺少数据行'], format: 'table' };
-
     const header = rows[0].map((h) => matchHeader(h));
     const colIndex = {};
     // analysis 不放进单值 colIndex：解析类允许多列并存，统一走 analysisCols 合并
     header.forEach((key, i) => { if (key && key !== 'analysis') colIndex[key] = i; });
-
     // 解析类多列（解析/解题思路/考点/释义…）：按 ANALYSIS_FIELDS 定义顺序合并到 analysis
     const analysisCols = [];
     rows[0].forEach((h, i) => {
@@ -62,24 +56,20 @@
       if (f) analysisCols.push({ idx: i, label: f.label, order: ANALYSIS_FIELDS.indexOf(f) });
     });
     analysisCols.sort((a, b) => a.order - b.order);
-
     if (colIndex.question === undefined) {
       throw new Error('未找到「题目/题干」列，请检查表头');
     }
     const hasMaterialCol = colIndex.material !== undefined;
     const hasChildCol = colIndex.childNo !== undefined;
-
     /** 单元格取值（按下标；缺列/空单元格 → ''） */
     function cellAt(row, idx) {
       if (idx === undefined) return '';
       return String(row[idx] === undefined || row[idx] === null ? '' : row[idx]).trim();
     }
-
     /** 单元格取值（按逻辑列名；缺列/空单元格 → ''） */
     function cell(row, key) {
       return cellAt(row, colIndex[key]);
     }
-
     /** 数据行 → 普通题 raw（单行一题与材料小问共用，禁止两套字段映射） */
     function rowToRaw(row) {
       const analysisPieces = analysisCols.map((c) => ({ label: c.label, text: cellAt(row, c.idx) }));
@@ -106,7 +96,6 @@
       if (opts.length) raw.options = opts;
       return raw;
     }
-
     // 材料块收集状态：null=普通模式
     let mt = null;
     const closeMaterial = () => {
@@ -120,11 +109,9 @@
       questions.push(res.question);
       mt = null;
     };
-
     for (let r = 1; r < rows.length; r++) {
       const row = rows[r];
       if (!row || row.every((c) => String(c === undefined ? '' : c).trim() === '')) continue;
-
       // 无材料/小问列：旧表路径零变化
       if (!hasMaterialCol && !hasChildCol) {
         const res = toStandard(rowToRaw(row));
@@ -132,11 +119,9 @@
         questions.push(res.question);
         continue;
       }
-
       const materialText = cell(row, 'material');
       const childNo = hasChildCol ? cell(row, 'childNo') : '';
       const typeNorm = normalizeType(cell(row, 'type'), '');
-
       // 1) 块首行：材料列非空，或题型显式材料题 → 先收旧块再开新块
       if (materialText !== '' || typeNorm === 'material') {
         closeMaterial();
@@ -154,7 +139,6 @@
         if (childNo !== '') warnings.push('第 ' + r + ' 行：材料块首行的「小问」列应为空，已忽略该值');
         continue;
       }
-
       // 2) 小问行：仅材料块内且「小问」列显式带序号才归组（防止吞掉块后普通题）
       if (mt && childNo !== '') {
         const child = rowToRaw(row);
@@ -166,12 +150,10 @@
         mt.childrenRaw.push(child);
         continue;
       }
-
       // 3) 悬空小问行（块外带序号）→ 警告后按普通题处理
       if (!mt && childNo !== '') {
         warnings.push('第 ' + r + ' 行：「小问」序号出现在材料块之外，已按普通题处理（请检查材料列与块首行）');
       }
-
       // 4) 普通题行：关闭已收集的材料块，本行按单行一题处理
       closeMaterial();
       const res = toStandard(rowToRaw(row));
@@ -179,10 +161,8 @@
       questions.push(res.question);
     }
     closeMaterial();
-
     return { questions, warnings, format: 'table' };
   }
-
   QB.AdaptersTable = {
     matchHeader,
     tableToQuestions

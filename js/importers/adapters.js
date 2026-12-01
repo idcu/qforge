@@ -9,7 +9,6 @@
   const N = QB.AdaptersNormalize;
   const T = QB.AdaptersTable;
   const { toStandard, normalizeType, MATERIAL_MIN_CHILDREN, MATERIAL_MAX_CHILDREN } = N;
-
   /** 数组型 JSON → 标准题目[] */
   function adaptArray(arr) {
     const questions = [];
@@ -21,7 +20,6 @@
     });
     return { questions, warnings, format: 'array' };
   }
-
   /** 中文嵌套 {判断:{类别:[...]}} → 标准题目[] */
   function adaptNested(obj) {
     const questions = [];
@@ -43,7 +41,6 @@
     });
     return { questions, warnings, format: 'nested' };
   }
-
   /** 结构嗅探并适配 */
   function sniffAndAdapt(json) {
     if (Array.isArray(json)) return adaptArray(json);
@@ -73,7 +70,6 @@
     const stats = { total: questions.length, byType: {}, byDifficulty: { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, tagCount: 0 };
     QB.CONFIG.TYPES.forEach((t) => { stats.byType[t] = 0; });
     const tagSet = new Set();
-
     questions.forEach((q, i) => {
       stats.byType[q.type] = (stats.byType[q.type] || 0) + 1;
       const d = Number(q.difficulty) || 0;
@@ -109,7 +105,6 @@
         });
       }
     });
-
     // 题内去重（按 contentHash）
     const seen = new Set();
     let dup = 0;
@@ -122,7 +117,6 @@
     stats.tagCount = tagSet.size;
     return { stats, warnings, errors };
   }
-
   QB.Adapters = {
     MATERIAL_MIN_CHILDREN,
     MATERIAL_MAX_CHILDREN,

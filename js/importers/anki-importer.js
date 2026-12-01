@@ -11,10 +11,8 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const FRONT_NAMES = ['front', 'question', '正面', '问题', '题干', 'recto', 'term', 'prompt'];
   const BACK_NAMES = ['back', 'answer', '背面', '答案', 'reponse', 'réponse', 'response', 'definition', 'def'];
-
   function decodeEntities(text) {
     if (QB.XmlLite && typeof QB.XmlLite.decodeEntities === 'function') return QB.XmlLite.decodeEntities(text);
     return String(text || '')
@@ -25,11 +23,9 @@
       .replace(/&quot;/gi, '"')
       .replace(/&#(\d+);/g, (m, d) => String.fromCharCode(Number(d)));
   }
-
   function plainFieldName(name) {
     return String(name || '').trim().toLowerCase();
   }
-
   /**
    * Anki HTML → 纯文本；<img> 转资产占位符；[sound:] 丢弃并计数。
    * @param {string} html
@@ -251,7 +247,7 @@
       }
       try {
         const mime = QB.Assets.mimeOfExt(/\.([a-z0-9]+)$/i.test(name) ? name.split('.').pop() : '');
-        const id = await QB.Assets.put(assetBytes, mime);
+        const id = await QB.Assets.put(assetBytes, mime, input.track);
         mediaMarkers.set(name, '![](asset:' + id + ')');
         assetCount++;
         if (!/^image\//i.test(mime)) nonImageCount++;

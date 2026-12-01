@@ -157,8 +157,20 @@
       snapshot.checksum = checksumBytes(snapshot.arrayBuffer);
     } else {
       if (streamed) {
-        snapshot.text = new TextDecoder('utf-8').decode(concatChunks(streamed.chunks, streamed.bytes));
+        // Q-H03：远端文本同样不能假定 UTF-8（GBK 快照按严格 UTF-8 解码会整表乱码）
+        const decoded = QB.Helpers.decodeText(concatChunks(streamed.chunks, streamed.bytes));
+        snapshot.text = decoded.text;
+        if (decoded.fallback) snapshot.textEncoding = decoded.encoding;
+      } else if (typeof res.arrayBuffer === 'function') {
+        const buffer = await res.arrayBuffer();
+        if (buffer.byteLength > URL_LIMIT_BYTES) {
+          throw new Error('文件超过 8MB 上限（' + Math.round(buffer.byteLength / 1024 / 1024) + 'MB）');
+        }
+        const decoded = QB.Helpers.decodeText(buffer);
+        snapshot.text = decoded.text;
+        if (decoded.fallback) snapshot.textEncoding = decoded.encoding;
       } else {
+        // 老环境/测试替身没有 arrayBuffer()：退回 res.text()（按规范即 UTF-8）
         snapshot.text = await res.text();
         let byteLen = snapshot.text.length;
         try { byteLen = new Blob([snapshot.text]).size; } catch (e) { /* 退化到字符数 */ }

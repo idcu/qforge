@@ -124,7 +124,7 @@ ok(new Uint8Array(xlsxBuilt.content)[0] === 0x50 && new Uint8Array(xlsxBuilt.con
   const rows = sheetToRows(sheet);
   eq(rows.length, 8, 'xlsx：表头 + 7 数据行');
   eq(rows[0][0], '题型', 'xlsx 表头首列');
-  eq(rows[0].length, 16, 'xlsx：16 列（无错误次数）');
+  eq(rows[0].length, 34, 'xlsx：34 列（26 选项列，Q-M14）');
   const res = QB.Adapters.tableToQuestions(rows);
   eq(res.questions.length, 7, 'xlsx 往返：7 题');
   const types = byType(res.questions);
@@ -220,8 +220,8 @@ const wrongPayload = {
   const built = QB.Exporters.buildContent('xlsx', wrongPayload);
   const entries = await QB.ZipReader.readEntries(built.content);
   const rows = sheetToRows(QB.decodeUtf8(entries['xl/worksheets/sheet1.xml']));
-  eq(rows[0].length, 17, '错题 xlsx：17 列（含错误次数）');
-  ok(rows[0][16] === '错误次数' && rows[1][16] === '2', '错题 xlsx：错误次数列与值');
+  eq(rows[0].length, 35, '错题 xlsx：35 列（26 选项 + 错误次数）');
+  ok(rows[0][34] === '错误次数' && rows[1][34] === '2', '错题 xlsx：错误次数列与值');
   const docLines = QB.Exporters._toDocLines(wrongPayload);
   ok(docLines.some((l) => l.indexOf('错误次数：2') === 0), '错题 docx：含错误次数行');
 }

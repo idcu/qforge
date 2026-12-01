@@ -8,7 +8,6 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   /** 单行 Markdown 清洗：去掉结构性标记，保留题干文本（含 ____ 与文字 ** 内容） */
   function stripLine(rawLine) {
     let t = String(rawLine || '').trim();

@@ -10,13 +10,10 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   /* ---------------- 公共小工具 ---------------- */
-
   /** 对象类型标签（KINDS 的收集入口留在 exporter.js，格式层只依赖标签文案） */
   const KIND_LABELS = { bank: '题库', wrong: '错题本', favorites: '收藏夹', history: '历史记录' };
   function kindLabel(kind) { return KIND_LABELS[kind] || '导出'; }
-
   function pad2(n) { return n < 10 ? '0' + n : '' + n; }
   function pad3(n) { return n < 10 ? '00' + n : (n < 100 ? '0' + n : '' + n); }
   // 同毫秒兜底序号：文件名时间戳精确到毫秒，且同一毫秒内连续导出再追加序号，避免浏览器
@@ -81,6 +78,9 @@
     }
     // 错题导出附带错误次数；再导入时被适配器忽略，不影响题面
     if (meta && meta.wrongCount) item.wrongCount = meta.wrongCount;
+    // 顶层分值（Q-M14）：显式设置时才写，导入端 toStandard 同步识别，保证 JSON/.qbk 往返无损
+    const ownScore = QB.normalizeChildScore(q.score);
+    if (ownScore > 0) item.score = ownScore;
     return item;
   }
 
@@ -111,10 +111,14 @@
     return JSON.stringify(jsonPayload(payload), null, 2);
   }
 
-  const TABLE_HEADER = ['题型', '题目', '选项A', '选项B', '选项C', '选项D', '选项E', '选项F', '选项G', '选项H', '答案', '解析', '分类', '难度', '标签', '来源'];
+  // Q-M14：选项列由 A–H 扩到 A–Z（26 列），与导入端「选项A..Z」解析上限一致，避免 >8 选项被静默截断
+  const OPTION_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+  const OPTION_COL_COUNT = OPTION_LETTERS.length;
+  const OPTION_COLS = OPTION_LETTERS.map((L) => '选项' + L);
+  const TABLE_HEADER = ['题型', '题目'].concat(OPTION_COLS).concat(['答案', '解析', '分类', '难度', '标签', '来源']);
   // 仅当本次导出含材料题时追加「材料」「小问」两列（插在题型之后），
-  // 普通题库导出表头保持 16 列不变（M2-B 决策 1，见 SPEC-material-m2-plan §4/§8）。
-  const MATERIAL_TABLE_HEADER = ['题型', '材料', '小问', '题目', '选项A', '选项B', '选项C', '选项D', '选项E', '选项F', '选项G', '选项H', '答案', '解析', '分类', '难度', '标签', '来源'];
+  // 普通题库表头保持固定列数不变（M2-B 决策 1，见 SPEC-material-m2-plan §4/§8；Q-M14 起选项列 26）。
+  const MATERIAL_TABLE_HEADER = ['题型', '材料', '小问', '题目'].concat(OPTION_COLS).concat(['答案', '解析', '分类', '难度', '标签', '来源']);
 
   /**
    * 普通题字段填入表格行（单行一题与材料小问共用同一映射）。
@@ -123,13 +127,14 @@
   function fillQuestionRow(row, q, shift) {
     row[0] = QB.typeLabel(q.type);
     row[1 + shift] = q.question || '';
-    (q.options || []).slice(0, 8).forEach((o, i) => { row[2 + shift + i] = o.text || ''; });
-    row[10 + shift] = answerLine(q);
-    row[11 + shift] = q.analysis || '';
-    row[12 + shift] = q.category || '';
-    row[13 + shift] = Number(q.difficulty) || 0;
-    row[14 + shift] = (q.tags || []).join('、');
-    row[15 + shift] = q.source || '';
+    (q.options || []).slice(0, OPTION_COL_COUNT).forEach((o, i) => { row[2 + shift + i] = o.text || ''; });
+    const base = 2 + shift + OPTION_COL_COUNT; // 答案列：普通表 28 / 材料表 30
+    row[base] = answerLine(q);
+    row[base + 1] = q.analysis || '';
+    row[base + 2] = q.category || '';
+    row[base + 3] = Number(q.difficulty) || 0;
+    row[base + 4] = (q.tags || []).join('、');
+    row[base + 5] = q.source || '';
   }
 
   /**
@@ -137,33 +142,34 @@
    */
   function materialToRows(e, withWrong, withScore) {
     const q = e.question;
-    const width = 18 + (withScore ? 1 : 0);
+    const width = MATERIAL_TABLE_HEADER.length + (withScore ? 1 : 0);
     const rows = [];
     const head = new Array(width).fill('');
     head[0] = QB.typeLabel(q.type); // 材料题
     head[1] = q.material || '';
     head[3] = q.question || '';
-    head[13] = q.analysis || '';
-    head[14] = q.category || '';
-    head[15] = Number(q.difficulty) || 0;
-    head[16] = (q.tags || []).join('、');
-    head[17] = q.source || '';
+    const base = 4 + OPTION_COL_COUNT; // 答案列 30
+    head[base + 1] = q.analysis || '';
+    head[base + 2] = q.category || '';
+    head[base + 3] = Number(q.difficulty) || 0;
+    head[base + 4] = (q.tags || []).join('、');
+    head[base + 5] = q.source || '';
     if (withWrong) head.push(String((e.meta && e.meta.wrongCount) || 1));
     rows.push(head);
     (q.children || []).forEach((c) => {
       const row = new Array(width).fill('');
       fillQuestionRow(row, c, 2);
       row[2] = String(rows.length); // 块首已占 1 行 → 小问序号 1..N
-      if (withScore) row[18] = String(QB.normalizeChildScore(c.score) || '');
+      if (withScore) row[MATERIAL_TABLE_HEADER.length] = String(QB.normalizeChildScore(c.score) || '');
       if (withWrong) row.push('');
       rows.push(row);
     });
     return rows;
   }
 
-  /** 单题 → 表格行（普通表 16 列；含材料表 18 列，存在小问分值时 19 列） */
+  /** 单题 → 表格行（普通表 34 列；含材料表 36 列，存在小问分值时 37 列） */
   function entryToRow(e, withMaterial, withWrong, withScore) {
-    const width = (withMaterial ? 18 : 16) + (withMaterial && withScore ? 1 : 0);
+    const width = (withMaterial ? MATERIAL_TABLE_HEADER.length : TABLE_HEADER.length) + (withMaterial && withScore ? 1 : 0);
     const row = new Array(width).fill('');
     fillQuestionRow(row, e.question, withMaterial ? 2 : 0);
     if (withWrong) row.push(String(e.meta.wrongCount || 1));
@@ -205,7 +211,6 @@
       guardFormula: /^[=+@\t\r]|^-\D/
     });
   }
-
   /**
    * 统一文档行模型：行式排版，与 LineParser 规范一致，
    * DOCX 段落写入与（测试中的）逐题校验共用同一行源。
@@ -238,16 +243,13 @@
     });
     return L;
   }
-
   function buildXLSX(payload) {
     return QB.OfficeWriter.buildXlsx(payload.kind === 'history' ? historyToTable(payload) : toTable(payload));
   }
-
   function buildDOCX(payload) {
     if (payload.kind === 'history') throw new Error('历史记录不支持 DOCX 导出（支持 JSON/CSV/XLSX/TXT）');
     return QB.OfficeWriter.buildDocx(toDocLines(payload));
   }
-
   function optionLines(q, render) {
     return (q.options || []).map((o) => render(o.letter, o.text));
   }
@@ -260,7 +262,6 @@
     if (q.analysis) out.push(render('解析', q.analysis));
     return out;
   }
-
   /**
    * 材料题 → 行式块（Markdown / DOCX / TXT 共用同一内容源，仅样式回调不同）。
    * 排版与 LineParser 材料块状态机对齐（docs/SPEC-material-m2-plan §3.1）：
@@ -290,7 +291,6 @@
     if (e.meta && e.meta.wrongCount) L.push(sx.meta('错误次数', String(e.meta.wrongCount)));
     return L;
   }
-
   function buildMarkdown(payload) {
     if (payload.kind === 'history') throw new Error('历史记录不支持 Markdown 导出（支持 JSON/CSV/XLSX/TXT）');
     const label = kindLabel(payload.kind);
@@ -322,7 +322,6 @@
     });
     return L.join('\n');
   }
-
   function buildTXT(payload) {
     if (payload.kind === 'history') return buildHistoryTXT(payload);
     const label = kindLabel(payload.kind);
@@ -357,18 +356,14 @@
     });
     return L.join('\r\n');
   }
-
   /* ---------------- 历史记录专用构建（非题集，统计归档不导回） ---------------- */
-
   const HISTORY_HEADER = ['时间', '题库', '模式', '总题数', '正确', '错误', '半对', '得分', '正确率(%)', '用时(分钟)', '切出次数'];
-
   function historyModeLabel(m) { return m === 'exam' ? '考试' : '练习'; }
   /** 用时转分钟（1 位小数）；无记录为空，避免表格里出现误导性 0 */
   function historyMinutes(ms) {
     if (!ms) return '';
     return String(Math.round(ms / 60000 * 10) / 10);
   }
-
   /** 单条历史 → 表格行（CSV 与 XLSX 共用） */
   function historyRecordToRow(r) {
     r = r || {};
@@ -386,11 +381,9 @@
       r.mode === 'exam' ? (r.focusLeaves || 0) : ''
     ];
   }
-
   function historyToTable(payload) {
     return [HISTORY_HEADER.slice()].concat(payload.entries.map((e) => historyRecordToRow(e.record)));
   }
-
   function buildHistoryJSON(payload) {
     return JSON.stringify({
       app: QB.CONFIG.APP_NAME,
@@ -401,7 +394,6 @@
       records: payload.entries.map((e) => e.record)
     }, null, 2);
   }
-
   function buildHistoryTXT(payload) {
     const L = [];
     L.push('《' + payload.bank.name + '》历史记录（共 ' + payload.entries.length + ' 条）');
@@ -421,7 +413,6 @@
     });
     return L.join('\r\n');
   }
-
   /**
    * 题库包 .qbk（stored ZIP：bank.json + assets/*），需异步读取 IndexedDB
    * @param {Object} [opts] 仅分发题包传 { distribute:true, version, author, description, title, packageId }：
@@ -459,7 +450,6 @@
       manifest: manifest
     };
   }
-
   /** 格式注册表：新增格式在此注册即可被弹窗与下载流程复用 */
   const FORMATS = [
     { id: 'qbk', label: '题库包（.qbk，含图片，跨设备迁移，可再次导入）', ext: 'qbk', mime: 'application/zip', build: buildQBK, binary: true, async: true },
@@ -481,7 +471,6 @@
       }
     }
   ];
-
   QB.ExporterFormats = {
     KIND_LABELS, kindLabel, FORMATS,
     toPlain, toTable, toDocLines, historyToTable, jsonPayload,

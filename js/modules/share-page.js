@@ -11,15 +11,16 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   function esc(s) { return QB.escapeHtml(s == null ? '' : String(s)); }
-
+  /** Q-L14：data URL 的 MIME 白名单（资产 mime 来自导入内容，text/html 等声明不得原样拼进去；
+   *  白名单外降级 octet-stream，浏览器按下载处理）。 */
+  const SAFE_DATA_MIME = /^(image\/(png|jpe?g|gif|webp|bmp|avif|svg\+xml)|font\/(woff2?|ttf|otf)|application\/font-(woff2?|ttf|otf))$/i;
   function dataUrl(rec) {
     if (!rec || !rec.bytes) return '';
+    const mime = SAFE_DATA_MIME.test(String(rec.mime || '')) ? rec.mime : 'application/octet-stream';
     // Base64 唯一实现见 utils/base64.js（C011 抽取，输出与原 bytesToBase64 逐字节一致）
-    return 'data:' + (rec.mime || 'application/octet-stream') + ';base64,' + QB.Base64.encodeBytes(rec.bytes);
+    return 'data:' + mime + ';base64,' + QB.Base64.encodeBytes(rec.bytes);
   }
-
   // 容错解析（L-19）：只锚定 data-asset，不锚定属性顺序/自闭合写法。
   // 旧实现把 RichText 的整段输出格式写死在这里，RichText 一改属性顺序就静默漏替换，
   // 而 missing 仍按「收集到的 id 集合」算成 0，导出结果看起来一切正常。
@@ -43,22 +44,18 @@
       return '<span class="rt-img-missing">[' + (alt || '图片缺失') + ']</span>';
     });
   }
-
   function answerOf(q) {
     return QB.AnswerText.answerText(q);
   }
-
   function answerLabel(q) {
     return q.type === 'essay' ? '参考答案' : '答案';
   }
-
   function renderOptions(q, embed) {
     if (!Array.isArray(q.options) || !q.options.length) return '';
     return '<div class="options">' + q.options.map((o) =>
       '<div class="option"><span class="letter">' + esc(o.letter) + '</span>' +
       '<span class="text">' + embed(QB.RichText.render(o.text || '')) + '</span></div>').join('') + '</div>';
   }
-
   function renderAnswer(q, embed) {
     const label = answerLabel(q);
     const body = answerOf(q);
@@ -67,7 +64,6 @@
     if (q.analysis) html += '<div class="analysis"><span class="label">解析：</span>' + embed(QB.RichText.render(q.analysis)) + '</div>';
     return html;
   }
-
   function renderQuestion(q, index, embed) {
     let body = '';
     if (q.type === 'material') {
@@ -91,7 +87,6 @@
     return '<article class="q"><div class="q-head"><span class="q-no">' + (index + 1) + '.</span>' +
       '<span class="q-type">' + esc(meta.join(' · ')) + '</span></div>' + body + '</article>';
   }
-
   function collectIds(questions) {
     const ids = [];
     (questions || []).forEach((q) => {
@@ -100,7 +95,6 @@
     });
     return ids;
   }
-
   const CSS = [
     ':root{--fg:#1f2328;--muted:#6b7280;--line:#e5e7eb;--bg:#fff;--soft:#f6f8fa;--ok:#0fae6a;}',
     '*{box-sizing:border-box}',
@@ -137,7 +131,6 @@
     'footer{margin-top:32px;color:var(--muted);font-size:12px;text-align:center;}',
     '@media print{.page{padding:0;max-width:none}.q{page-break-inside:avoid}.answer{background:#f3f4f6}}'
   ].join('');
-
   /**
    * 纯构建（可测试）：注入 assetMap，避免测试依赖 IndexedDB。
    * @param {{kind:string, bank:Object, entries:Array}} payload
@@ -170,7 +163,6 @@
       missing: stats.missing
     };
   }
-
   /** 读取本地资产后构建（导出流程使用） */
   async function build(payload) {
     const ids = collectIds((payload.entries || []).map((e) => e.question));
@@ -178,6 +170,5 @@
     if (ids.length) map = await QB.Assets.getMap(ids);
     return buildHTML(payload, map);
   }
-
   QB.SharePage = { buildHTML, build, embedAssets, collectIds };
 })(typeof window !== 'undefined' ? window : globalThis);

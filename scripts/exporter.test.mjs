@@ -186,7 +186,7 @@ eq(csvLines.length, 7, 'CSV 表头 + 6 数据行 = 7 行');
 const csvHeader = csvLines[0].replace(/^\uFEFF/, '').split(',');
 eq(csvHeader[0], '题型', 'CSV 首列「题型」');
 eq(csvHeader[1], '题目', 'CSV 第二列「题目」');
-eq(csvHeader.length, 16, '题库导出 CSV 为 16 列（含难度/标签，无「错误次数」）');
+eq(csvHeader.length, 34, '题库导出 CSV 为 34 列（26 选项列 + 难度/标签，无「错误次数」，Q-M14）');
 ok(csvHeader.includes('难度') && csvHeader.includes('标签'), 'CSV 表头含 难度/标签');
 // 特殊字符行：应被双引号包裹，内部引号成对转义
 const specialLine = csvLines.find((l) => l.indexOf('CSV 特殊字符题') >= 0);
@@ -345,14 +345,14 @@ ok(matTxt.indexOf('═══ 1. [材料题]') >= 0 && matTxt.indexOf('材料：�
 ok(matTxt.indexOf('分值：25') >= 0, '材料 TXT：小问分值行（M4）');
 // 表格：条件表头 + 多行块
 const matTable = QB.Exporters._toTable(matPayload);
-eq(matTable[0].length, 19, '材料表格：19 列（材料/小问 + 小问分值，M4）');
-eq(matTable[0][18], '小问分值', '材料表格：第 19 列为小问分值');
-eq(matTable[2][18], '25', '材料表格：小问行分值列 25');
-eq(matTable[1][18], '', '材料表格：块首行分值列留空');
+eq(matTable[0].length, 37, '材料表格：37 列（材料/小问 + 26 选项 + 小问分值，Q-M14）');
+eq(matTable[0][36], '小问分值', '材料表格：最后一列为小问分值');
+eq(matTable[2][36], '25', '材料表格：小问行分值列 25');
+eq(matTable[1][36], '', '材料表格：块首行分值列留空');
 eq(matTable.length, 4, '材料表格：表头 + 块首 + 2 小问行');
 eq(matTable[1][1], '共享材料正文', '块首行材料列');
 eq(matTable[2][2], '1', '小问行序号 1');
-eq(matTable[2][12], 'B', '小问行答案列 B（shift=2）');
+eq(matTable[2][30], 'B', '小问行答案列 B（shift=2，答案列 30）');
 const matCsv = QB.Exporters.buildContent('csv', matPayload).content;
 const matCsvRt = await QB.CsvImporter.parse({ text: matCsv, fileName: 'm.csv' });
 eq(matCsvRt.questions.length, 1, '材料 CSV 往返：1 题');
@@ -491,6 +491,15 @@ section('只读分享页：自包含 HTML + 图片内嵌 + 安全转义');
   ok(withImg.content.indexOf('data-asset') < 0, '输出中不再保留 data-asset 占位');
   eq(withImg.assetCount, 1, 'assetCount=1');
 
+  // Q-L14：data URL 的 MIME 白名单（非图片/字体声明不原样拼进 data: URL）
+  const evilMap = new Map([['as12345678-9', { bytes: new Uint8Array([60, 115, 99, 114, 105, 112, 116, 62]), mime: 'text/html' }]]);
+  const evil = QB.SharePage.buildHTML({ kind: 'bank', bank: { name: 'mime' }, entries: [{ question: imgQ }] }, evilMap);
+  ok(evil.content.indexOf('data:text/html') < 0, 'Q-L14-a text/html 不被拼进 data URL');
+  ok(evil.content.indexOf('data:application/octet-stream;base64,') >= 0, 'Q-L14-a 白名单外降级为 octet-stream');
+  const svgMap = new Map([['as12345678-9', { bytes: new Uint8Array([60, 115, 118, 103, 62]), mime: 'image/svg+xml' }]]);
+  const svg = QB.SharePage.buildHTML({ kind: 'bank', bank: { name: 'svg' }, entries: [{ question: imgQ }] }, svgMap);
+  ok(svg.content.indexOf('data:image/svg+xml;base64,') >= 0, 'Q-L14-a 图片类 MIME 仍在白名单内');
+
   // 材料题：共享材料 + 子问题答案
   const mat = QB.SharePage.buildHTML({
     kind: 'bank', bank: { name: '材料' },
@@ -537,15 +546,196 @@ section('export 按需包依赖完整');
   ok(dsv >= 0,
     'export 包含 DSV 格式化器（红：旧包缺 dsv.js，首次 CSV 导出 ReferenceError）',
     '（实测下标 ' + dsv + '）');
-  ok(xlsx >= 0 && xlsxCore >= 0,
-    'export 包含 XLSX vendor/core（红：旧包缺 Xlsx，首次 XLSX 导出 ReferenceError）',
-    '（实测下标 ' + xlsx + '/' + xlsxCore + '）');
-  ok(dsv >= 0 && dsv < exporter && xlsx >= 0 && xlsx < office && xlsxCore < office,
+  ok(xlsx >= 0 && xlsxCore < 0,
+    'export 只装 XLSX 写侧 vendor，不装读侧 core（读侧 createXlsxReader 仅 import 包使用）',
+    '（实测下标 xlsx=' + xlsx + ' core=' + xlsxCore + '）');
+  ok(dsv >= 0 && dsv < exporter && xlsx >= 0 && xlsx < office,
     'DSV/XLSX 注入顺序先于使用者（exporter / office-writer）',
-    '（实测 dsv=' + dsv + ' xlsx=' + xlsx + '/' + xlsxCore + ' office=' + office + ' exporter=' + exporter + '）');
+    '（实测 dsv=' + dsv + ' xlsx=' + xlsx + ' office=' + office + ' exporter=' + exporter + '）');
 }
 
 /* ================= 汇总 ================= */
+section('Q-M14 往返有损修复：顶层 score / 12 选项 / TXT 空N= 前缀');
+{
+  const q = {
+    type: 'single', question: '十二选项题',
+    options: 'ABCDEFGHIJKL'.split('').map((L) => ({ letter: L, text: '选项' + L })),
+    answer: 'L', score: 12
+  };
+  const plain = QB.Exporters._toPlain(q);
+  eq(plain.score, 12, '顶层 score 进入导出对象');
+  const payload = { kind: 'bank', bank: { name: 'M14' }, entries: [{ question: q, meta: null }] };
+
+  const json = QB.Exporters.buildContent('json', payload).content;
+  const back = (await QB.JsonImporter.parse({ text: json, fileName: 'm14.json' })).questions;
+  eq(back[0].score, 12, 'JSON 往返：顶层 score 保留');
+  eq((back[0].options || []).length, 12, 'JSON 往返：12 个选项完整');
+
+  const csv = QB.Exporters.buildContent('csv', payload).content;
+  const csvBack = (await QB.CsvImporter.parse({ text: csv.replace(/^\uFEFF/, ''), fileName: 'm14.csv' })).questions;
+  eq((csvBack[0].options || []).length, 12, 'CSV 往返：12 个选项不截断（旧实现只导 A–H）');
+  eq(csvBack[0].options[11].text, '选项L', 'CSV 往返：第 12 个选项文本正确');
+
+  const fill = { type: 'fill', question: '天空1____，空2____', blanks: [{ answer: '甲' }, { answer: '乙' }], answer: '甲；乙' };
+  const txt = QB.Exporters.buildContent('txt', { kind: 'bank', bank: { name: 'M14' }, entries: [{ question: fill, meta: { wrongCount: 0 } }] }).content;
+  const txtParsed = QB.LineParser.blocksToQuestions(QB.LineParser.parseLines(txt.split(/\r?\n/)));
+  const bk = (txtParsed.questions[0].blanks) || [];
+  eq(bk.map((b) => b.answer).join('|'), '甲|乙', 'TXT 往返：空N= 前缀不被当作答案本体');
+}
+
+/* ================= 12. Q-M17 分享默认仅题面 ================= */
+section('Q-M17 分享默认仅题面：stripAnswers 纯函数');
+{
+  const orig = {
+    type: 'material', question: '材料题父题干', material: '共享材料',
+    answer: '父答案', analysis: '父解析', annotation: '父批注',
+    children: [
+      { type: 'fill', question: '小问 ____', blanks: [{ answer: '甲' }], answer: '甲', analysis: '小问解析', annotation: '子批注' },
+      { type: 'single', question: '小问2', options: [{ letter: 'A', text: 'a' }], answer: 'A', analysis: '解析2' }
+    ]
+  };
+  const snapshot = JSON.stringify(orig);
+  const out = QB.Exporters._stripAnswers({ kind: 'bank', bank: { name: '仅题面' }, entries: [{ question: orig, meta: { wrongCount: 3 } }] });
+  const q = out.entries[0].question;
+  eq(JSON.stringify(orig), snapshot, 'stripAnswers 不修改原对象（本机数据完全不动）');
+  ok(q !== orig, '返回新题目对象');
+  eq(out.entries[0].meta.wrongCount, 3, 'meta 原样保留');
+  ['answer', 'blanks', 'reference_answer', 'analysis', 'annotation'].forEach((k) =>
+    ok(!(k in q), '顶层字段已剥离：' + k));
+  ok(q.children.length === 2 && q.children.every((c) => !('answer' in c) && !('analysis' in c) && !('annotation' in c)),
+    '材料题子问题递归剥离答案/解析/批注');
+  eq(q.material, '共享材料', '材料正文保留');
+  eq(q.children[1].options.length, 1, '子问题选项保留');
+  const plain = QB.Exporters._toPlain(q);
+  eq(plain.answer, '', '导出对象里答案为空串');
+  ok(!('annotation' in plain), '导出对象不带 annotation 字段');
+}
+
+section('Q-M17 分享链路：默认仅题面 / 勾选包含答案 / 分发不受影响');
+{
+  // qbk 构建会读资产（内存驱动即可，避免依赖 IndexedDB）
+  QB.Assets.useDriver(QB.Assets.memoryDriver());
+  const shareBank = await QB.DB.banks.create({ name: 'Q-M17 分享库' });
+  await QB.DB.questions.insertMany(shareBank.id, [
+    { type: 'judge', question: '分享判断题', answer: '错误', analysis: '分享解析', annotation: '分享批注' },
+    { type: 'material', question: '分享材料题', material: '材料正文', analysis: '父解析', children: [
+      { type: 'single', question: '小问A', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }], answer: 'B', analysis: '小问解析' },
+      { type: 'fill', question: '小问B ____', blanks: [{ answer: '乙空' }], answer: '乙空' }
+    ] }
+  ], { dedupe: false });
+
+  const saved = QB.UIRenderer;
+  const stub = (checked) => {
+    const log = { modals: [] };
+    QB.UIRenderer = {
+      toast() {},
+      closeModal() {},
+      openModal(html, setup) {
+        log.modals.push(String(html));
+        const nodes = {};
+        const node = (sel) => nodes[sel] || (nodes[sel] = { value: '', checked: false, textContent: '', onclick: null, focus() {}, select() {} });
+        node('#pkg-version').value = '1.0.0';
+        node('#pkg-with-answers').checked = checked;
+        setup({ querySelector: node, querySelectorAll: () => [] });
+        const okBtn = nodes['[data-action="modal-ok"]'];
+        if (okBtn && okBtn.onclick) okBtn.onclick();
+      },
+      confirmDialog() { return Promise.resolve(true); }
+    };
+    return log;
+  };
+  const run = async (checked) => {
+    const log = stub(checked);
+    try {
+      return { res: await QB.Exporters.shareFlow({ bank: shareBank }), log };
+    } finally {
+      if (saved) QB.UIRenderer = saved; else delete QB.UIRenderer;
+    }
+  };
+  const face = await run(false);
+  eq(face.res.withAnswers, false, '默认分享 withAnswers=false');
+  ok(face.log.modals.join('').indexOf('仅题面') >= 0, '分享结果弹窗注明「仅题面」');
+  const faceQs = (await QB.QbkImporter.parse({ arrayBuffer: QB.ShareLink.decode(face.res.code) })).questions;
+  const faceJudge = faceQs.find((x) => x.type === 'judge');
+  eq(faceJudge.answer || '', '', '默认分享：判断题答案被剥离');
+  eq(faceJudge.analysis || '', '', '默认分享：解析被剥离');
+  ok(!faceJudge.annotation, '默认分享：批注被剥离');
+  const faceMat = faceQs.find((x) => x.type === 'material');
+  eq((faceMat.children || []).length, 2, '默认分享：材料题子问题数量不变');
+  ok((faceMat.children || []).every((c) => !c.answer && !(c.blanks || []).some((b) => b.answer)),
+    '默认分享：子问题答案一并剥离');
+
+  const full = await run(true);
+  eq(full.res.withAnswers, true, '勾选「包含答案」后 withAnswers=true');
+  const fullQs = (await QB.QbkImporter.parse({ arrayBuffer: QB.ShareLink.decode(full.res.code) })).questions;
+  const fullJudge = fullQs.find((x) => x.type === 'judge');
+  eq(fullJudge.answer, '错误', '勾选后答案保留');
+  eq(fullJudge.analysis, '分享解析', '勾选后解析保留');
+  ok(JSON.stringify(fullJudge.annotation || '').indexOf('分享批注') >= 0, '勾选后批注保留');
+
+  const dist = await QB.Exporters.buildAsync('qbk', await QB.Exporters.collect('bank', shareBank), { distribute: true, version: '1.0.0' });
+  const distQs = (await QB.QbkImporter.parse({ arrayBuffer: dist.content })).questions;
+  eq(distQs.find((x) => x.type === 'judge').answer, '错误', '分发题包/普通导出仍带答案（不受分享默认影响）');
+}
+
+/* ================= 13. M14 填空分隔符导出前提示 ================= */
+section('M14 填空分隔符：计数纯函数');
+{
+  const mk = (answer) => ({ type: 'fill', question: '空 ____ 与 ____', blanks: [{ answer: answer }, { answer: '乙' }] });
+  eq(QB.Exporters._fillSeparatorCount({ entries: [{ question: mk('甲；乙') }] }), 1, '全角分号计入');
+  eq(QB.Exporters._fillSeparatorCount({ entries: [{ question: mk('甲|乙') }] }), 1, '竖线计入');
+  eq(QB.Exporters._fillSeparatorCount({ entries: [{ question: mk('甲') }] }), 0, '无分隔符不计');
+  eq(QB.Exporters._fillSeparatorCount({ entries: [{ question: { type: 'material', children: [mk('甲、乙')] } }] }), 1, '材料题子问题递归计数');
+  eq(QB.Exporters._fillSeparatorCount({ entries: [{ question: { type: 'fill', answer: '甲;乙' } }] }), 1, '无 blanks 时回退 answer');
+}
+
+section('M14 填空分隔符：导出前提示（只提示，不改格式）');
+{
+  const sepBank = await QB.DB.banks.create({ name: 'M14 分隔符库' });
+  await QB.DB.questions.insertMany(sepBank.id, [
+    { type: 'fill', question: '空 ____ 与 ____', blanks: [{ answer: '甲；乙' }, { answer: '乙' }], answer: '甲；乙；乙' }
+  ], { dedupe: false });
+
+  const g = globalThis;
+  const savedDoc = g.document;
+  const savedCreate = g.URL.createObjectURL;
+  const savedRevoke = g.URL.revokeObjectURL;
+  const savedUI = QB.UIRenderer;
+  const toasts = [];
+  g.document = { createElement: () => ({ click() {}, set href(v) {}, set download(v) {} }), body: { appendChild() {}, removeChild() {} } };
+  g.URL.createObjectURL = () => 'blob:qf-test';
+  g.URL.revokeObjectURL = () => {};
+  const runFlow = async (format) => {
+    toasts.length = 0;
+    QB.UIRenderer = {
+      toast(msg) { toasts.push(String(msg)); },
+      closeModal() {},
+      openModal(html, setup) {
+        const nodes = {};
+        const node = (sel) => nodes[sel] || (nodes[sel] = { value: '', checked: false, onclick: null });
+        node('input[name="exp-fmt"]:checked').value = format;
+        setup({ querySelector: node, querySelectorAll: () => [] });
+        const okBtn = nodes['[data-action="modal-ok"]'];
+        if (okBtn && okBtn.onclick) okBtn.onclick();
+      },
+      confirmDialog() { return Promise.resolve(true); }
+    };
+    return QB.Exporters.openFlow({ kind: 'bank', bank: sepBank });
+  };
+  try {
+    await runFlow('txt');
+    ok(toasts.some((t) => t.indexOf('填空题答案含') >= 0), 'TXT 导出前提示分隔符歧义');
+    eq(toasts.filter((t) => t.indexOf('填空题答案含') >= 0).length, 1, '提示只出现一次');
+    await runFlow('json');
+    ok(!toasts.some((t) => t.indexOf('填空题答案含') >= 0), 'JSON 导出不提示（blanks 结构化保留，无往返歧义）');
+  } finally {
+    if (savedDoc === undefined) delete g.document; else g.document = savedDoc;
+    if (savedCreate === undefined) delete g.URL.createObjectURL; else g.URL.createObjectURL = savedCreate;
+    if (savedRevoke === undefined) delete g.URL.revokeObjectURL; else g.URL.revokeObjectURL = savedRevoke;
+    if (savedUI) QB.UIRenderer = savedUI; else delete QB.UIRenderer;
+  }
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {

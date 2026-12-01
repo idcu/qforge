@@ -1,7 +1,6 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   async function parse(input) {
     let text = input.text;
     if (!text) throw new Error('文件内容为空');
@@ -27,6 +26,5 @@
     }
     return { questions: res.questions, warnings: outWarnings, format: 'json/' + res.format, meta: meta };
   }
-
   QB.JsonImporter = { parse: parse, exts: ['json'] };
 })(window);

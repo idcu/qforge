@@ -8,10 +8,8 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const VERSION = { LEGACY1: 1, LEGACY2: 2, LATEST: 3 };
   const LABEL = { 1: 'Legacy1', 2: 'Legacy2', 3: 'Latest(.anki21b)' };
-
   function readVarint(bytes, off) {
     let value = 0;
     let pos = off;
@@ -24,7 +22,6 @@
     }
     return null;
   }
-
   /** meta protobuf：只取字段 1（version），其余字段按 wire type 跳过 */
   function readMetaVersion(bytes) {
     if (!bytes || !bytes.length) return null;
@@ -54,14 +51,12 @@
     }
     return null;
   }
-
   function inferVersion(entries) {
     if (entries['collection.anki21b']) return VERSION.LATEST;
     if (entries['collection.anki21']) return VERSION.LEGACY2;
     if (entries['collection.anki2']) return VERSION.LEGACY1;
     return null;
   }
-
   /**
    * @param {Object<string,Uint8Array>} entries ZIP 条目
    * @returns {{version:number|null,label:string,supported:boolean,hasLatest:boolean,
@@ -109,7 +104,6 @@
       reason: reason
     };
   }
-
   /**
    * Legacy media 清单：明文 JSON `{ 原文件名: 数字条目名 }`。
    * 缺失/损坏只给警告，返回空映射，不阻断题目导入。
@@ -140,7 +134,6 @@
     });
     return { map: map, warnings: warnings, present: true };
   }
-
   QB.AnkiPackage = {
     VERSION: VERSION,
     labelOf: function (v) { return LABEL[v] || '未知'; },

@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHarness } from './_harness.mjs';
+import { createMemoryIDB } from './lib/idb-memory.mjs';
 import { createAssert } from './lib/assert.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -168,20 +169,30 @@ const c1 = await makeQB({});
 /* ================= 5. IDB 落盘确认失败 → 回滚 ================= */
 {
   section('IDB flush 失败 → 不报成功且回滚');
-  const c5 = await makeQB({});
+  // Q-M01 起 `readBack` 只认 `_isIdb()`：假 IDB（只 stub 判据、后端仍是 LS）会碰不到真后端。
+  // 这里改用内存 IndexedDB 真接管 IDB 后端，再只把 flush 换成会抛错的替身。
+  const c5 = await makeQB({ indexedDB: createMemoryIDB() });
   const { QB, ui, bank } = c5;
+  await QB.Storage.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  QB.Storage.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+  await QB.Storage.ensureAll();
   const before = (await QB.DB.questions.list(bank.id, {})).items.length;
-  const origIsIdb = QB.Storage._isIdb.bind(QB.Storage);
   let flushCalls = 0;
-  QB.Storage._isIdb = () => true;
-  QB.Storage.flush = async () => { flushCalls++; throw new Error('模拟 flush 失败'); };
+  const origFlush = QB.Storage.flush.bind(QB.Storage);
+  // 首次 flush 失败（模拟事务提交失败），之后放行：回滚本身的落盘要能成功，
+  // 否则「回滚后题数」验的是「flush 永远坏」这个不可恢复场景，与条目语义不符。
+  QB.Storage.flush = async function () {
+    flushCalls++;
+    if (flushCalls === 1) throw new Error('模拟 flush 失败');
+    return origFlush();
+  };
   const res = await QB.DataIO.commitImport(bank, makeResult(40, 'flush失败'), 'paste');
   ok(res === null, 'flush 失败 → 不返回成功结果');
   ok(!ui.toasts.some((t) => t.msg.indexOf('导入完成') >= 0), 'flush 未确认时不发「导入完成」');
   ok(ui.toasts.some((t) => t.msg.indexOf('写入失败') >= 0), '用户看到写入失败提示');
   ok(flushCalls >= 1, '落盘确认确实被 await（flush 被调用 ' + flushCalls + ' 次）');
   eq((await QB.DB.questions.list(bank.id, {})).items.length, before, '回滚后题数与导入前一致');
-  QB.Storage._isIdb = origIsIdb;
 }
 
 /* ================= 6. C015 单小问材料题 → 拒绝导入，0 落库 ================= */
@@ -335,11 +346,15 @@ const c1 = await makeQB({});
   const raw = new Map();
   const H = await createHarness(ROOT, {
     raw: raw,
+    indexedDB: createMemoryIDB(),
     storageEstimate: () => ({ quota: 100000, usage: 95000 })
   });
   H.QB.DB.init();
   const b = await H.QB.DB.banks.create({ name: 'P0-6库' });
-  H.QB.Storage._isIdb = () => true;
+  await H.QB.Storage.initStore();
+  await H.QB.Store.migrateToIdb(H.QB.Store.lsSource());
+  H.QB.Storage.adoptStore({ mode: 'idb', records: await H.QB.Store.readAll(true) });
+  await H.QB.Storage.ensureAll();
   const big = {
     type: 'single',
     question: 'x'.repeat(4000),
@@ -360,10 +375,13 @@ const c1 = await makeQB({});
 {
   section('P0-6 estimate 不可用：显式退化，不误拒');
   const raw = new Map();
-  const H = await createHarness(ROOT, { raw: raw });
+  const H = await createHarness(ROOT, { raw: raw, indexedDB: createMemoryIDB() });
   H.QB.DB.init();
   const b = await H.QB.DB.banks.create({ name: 'P0-6退化库' });
-  H.QB.Storage._isIdb = () => true;
+  await H.QB.Storage.initStore();
+  await H.QB.Store.migrateToIdb(H.QB.Store.lsSource());
+  H.QB.Storage.adoptStore({ mode: 'idb', records: await H.QB.Store.readAll(true) });
+  await H.QB.Storage.ensureAll();
   const fit = await H.QB.Quota.canFitQuestionsAsync([{ question: '普通题' }]);
   eq(fit.checked, false, 'estimate 不可用 → checked:false（不冒充已检查）');
   eq(fit.ok, true, 'estimate 不可用 → 不误拒');

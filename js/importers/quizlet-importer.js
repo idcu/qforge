@@ -8,19 +8,15 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const DELIMITERS = ['\t', ',', '，', ';', '；', '|'];
   const HEADER_TERM = /^(term|词汇|单词|术语|词语)$/i;
   const HEADER_DEF = /^(definition|释义|定义|答案|解释)$/i;
-
   function nonEmptyLines(text) {
     return String(text || '').replace(/\r/g, '').split('\n').filter(function (l) { return l.trim().length; });
   }
-
   function splitCount(text, delim) {
     return QB.CsvImporter.parseRows(text, delim);
   }
-
   /** 返回 {delimiter, coverage}；coverage = 能被切成两列的行的比例 */
   function detect(text) {
     const lines = nonEmptyLines(text);
@@ -38,12 +34,10 @@
     });
     return best;
   }
-
   function isHeaderRow(row) {
     return !!row && HEADER_TERM.test(String(row[0] || '').trim()) &&
       HEADER_DEF.test(String(row[1] || '').trim());
   }
-
   /** 仅当「所有非空行都能切成两列」时才接管 .txt，避免抢走既有 CSV/行式导入 */
   function sniff(input) {
     const text = input && input.text;
@@ -62,7 +56,6 @@
     const found = detect(text);
     return !!found.delimiter && found.coverage >= 0.999;
   }
-
   async function parse(input) {
     const text = input && input.text;
     if (!text) throw new Error('文件内容为空');
@@ -79,7 +72,6 @@
     let skippedEmpty = 0;
     let skippedDuplicate = 0;
     const badExamples = [];
-
     rows.forEach(function (row, i) {
       if (!row.join('').trim()) return;
       if (isHeaderRow(row)) { skippedHeader++; return; }
@@ -108,7 +100,6 @@
       seen.add(hash);
       questions.push(q);
     });
-
     if (skippedHeader) warnings.push('Quizlet 桥接：已跳过 ' + skippedHeader + ' 行表头（term/definition）。');
     if (skippedBad) {
       warnings.push('Quizlet 桥接：' + skippedBad + ' 行不是两列，已跳过。' +
@@ -117,7 +108,6 @@
     if (skippedEmpty) warnings.push('Quizlet 桥接：' + skippedEmpty + ' 行 term 为空，已跳过。');
     if (skippedDuplicate) warnings.push('Quizlet 桥接：' + skippedDuplicate + ' 行与包内其它行内容重复，已跳过。');
     if (!questions.length) warnings.push('Quizlet 桥接：没有可导入的 term/definition 行。');
-
     return {
       questions: questions,
       warnings: warnings,
@@ -142,14 +132,12 @@
       }
     };
   }
-
   function empty(reason, warnings) {
     return {
       questions: [], warnings: [reason].concat(warnings || []), format: 'quizlet',
       stats: { rows: 0, imported: 0 }, meta: { migration: { source: 'quizlet', supported: false, reason: reason } }
     };
   }
-
   QB.QuizletImporter = {
     exts: ['txt', 'quizlet'],
     // .txt 优先于通用 CSV：只有全部行都能切成两列时才生效，普通 CSV 仍走 CsvImporter

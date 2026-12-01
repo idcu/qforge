@@ -55,7 +55,7 @@ section('fetchSnapshot（注入 loader）');
   const loader = async (url) => ({
     ok: true, status: 200,
     headers: { get: (k) => (k === 'content-length' ? String(new Blob([text]).size) : null) },
-    text: async () => text, arrayBuffer: async () => new ArrayBuffer(0)
+    text: async () => text, arrayBuffer: async () => new TextEncoder().encode(text).buffer
   });
   const snap = await S.fetchSnapshot('https://example.com/q.json', { loader: loader });
   eq(snap.name, 'q.json', '快照文件名取路径末段');
@@ -221,6 +221,26 @@ section('二进制快照分派（xlsx）');
   let threw = false;
   try { await QB.Importers.runImport({ name: 'a.xlsx', arrayBuffer: buf }); } catch (e) { threw = true; }
   ok(threw, '假 zip 解析失败被正确抛出（真实 zip 在 DOMParser 分支验证）');
+}
+
+section('Q-H03 远端文本编码：GBK 快照按 GBK 解码并标记回落');
+{
+  const gbk = new Uint8Array([0xD6, 0xD0, 0xCE, 0xC4]); // 「中文」的 GBK 字节
+  const loader = async () => ({
+    ok: true, status: 200, headers: { get: () => null },
+    arrayBuffer: async () => gbk.buffer, text: async () => ''
+  });
+  const snap = await S.fetchSnapshot('https://example.com/gbk.csv', { loader: loader });
+  eq(snap.text, '中文', 'GBK 字节按 GBK 解码（不再整表乱码）');
+  eq(snap.textEncoding, 'gbk', '快照记录回落编码，供导入结果给出可见提示');
+  ok(/^[0-9a-f]{8}$/.test(snap.checksum), '解码后文本 checksum 正常生成');
+  const utfLoader = async () => ({
+    ok: true, status: 200, headers: { get: () => null },
+    arrayBuffer: async () => new TextEncoder().encode('中文').buffer, text: async () => ''
+  });
+  const utf = await S.fetchSnapshot('https://example.com/utf.csv', { loader: utfLoader });
+  eq(utf.textEncoding, undefined, '合法 UTF-8 不标记回落');
+  eq(utf.text, '中文', '合法 UTF-8 正常解码');
 }
 
 section('考试倒计时/刷新恢复关键接线（源码级回归）');

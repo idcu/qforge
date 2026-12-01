@@ -12,7 +12,6 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   /** CSV/TSV 文本 → 二维数组 */
   function parseRows(text, delimiter) {
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // 去 BOM
@@ -20,7 +19,6 @@
     let row = [];
     let field = '';
     let inQuotes = false;
-
     for (let i = 0; i < text.length; i++) {
       const c = text[i];
       if (inQuotes) {
@@ -45,7 +43,6 @@
     if (field !== '' || row.length) { row.push(field); rows.push(row); }
     return rows;
   }
-
   /** 引号外的分隔符计数：跳过引号包裹的内容，返回第一条记录内各候选分隔符的出现次数 */
   function countDelimiters(record) {
     const counts = { ',': 0, '\t': 0, ';': 0 };
@@ -64,7 +61,6 @@
     }
     return counts;
   }
-
   /** 取第一条记录（引号内的换行不算记录边界） */
   function firstRecord(text) {
     let inQuotes = false;
@@ -82,7 +78,6 @@
     }
     return text;
   }
-
   /** 依据首条记录（引号外）自动判断分隔符 */
   function detectDelimiter(text) {
     const counts = countDelimiters(firstRecord(String(text || '')));
@@ -93,7 +88,6 @@
     if (semis > commas) return ';';
     return ',';
   }
-
   async function parse(input) {
     const text = input.text;
     if (!text) throw new Error('文件内容为空');
@@ -102,7 +96,6 @@
     const res = QB.Adapters.tableToQuestions(rows);
     return { questions: res.questions, warnings: res.warnings || [], format: 'csv' };
   }
-
   QB.CsvImporter = {
     parse: parse,
     exts: ['csv', 'tsv', 'txt'],

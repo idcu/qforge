@@ -6,13 +6,10 @@
 (function (global) {
   'use strict';
   const QB = (global.QB = global.QB || {});
-
   const TEXT_EXTS = ['json', 'csv', 'tsv', 'txt', 'md', 'markdown'];
   const BINARY_EXTS = ['xlsx', 'docx', 'qbk', 'apkg'];
-
   // 同一扩展可注册多个解析器（如 .txt 的 CSV 与 Quizlet），按 priority 降序 + sniff 选择
   const parserLists = {};
-
   function register(parser) {
     (parser.exts || []).forEach((ext) => {
       const key = String(ext).toLowerCase();
@@ -20,13 +17,11 @@
       if (list.indexOf(parser) < 0) list.push(parser);
     });
   }
-
   function candidates(ext) {
     return (parserLists[String(ext || '').toLowerCase()] || [])
       .slice()
       .sort((a, b) => (Number(b.priority) || 0) - (Number(a.priority) || 0));
   }
-
   function chooseParser(ext, input) {
     const list = candidates(ext);
     for (const p of list) {
@@ -39,12 +34,10 @@
     }
     return null;
   }
-
   function extOf(fileName) {
     const m = String(fileName || '').toLowerCase().match(/\.([a-z0-9]+)$/);
     return m ? m[1] : '';
   }
-
   /**
    * 声明体积（R-20）：真实 File/Blob 取 size；二进制快照取 arrayBuffer.byteLength。
    * 文本快照（粘贴/URL 已各自限制）不在此口径，返回 -1 表示未知、不做预检。
@@ -59,7 +52,6 @@
     }
     return -1;
   }
-
   /** 体积超限的统一失败结构（errors 优先，复用 data-io 的 .import-error 弹窗约定） */
   function sizeLimitResult(ext, name, size, limit) {
     const fmt = (QB.Quota && typeof QB.Quota.formatBytes === 'function')
@@ -78,17 +70,15 @@
       meta: { migration: { source: 'size-limit', supported: false, reason: reason } }
     };
   }
-
-  function readFile(file, asBinary) {
+  /** 统一读字节：文本也要先拿字节，才能做 BOM/编码探测（Q-H03） */
+  function readFileBytes(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
       reader.onerror = () => reject(new Error('读取文件失败：' + (reader.error && reader.error.message)));
-      if (asBinary) reader.readAsArrayBuffer(file);
-      else reader.readAsText(file, 'utf-8');
+      reader.readAsArrayBuffer(file);
     });
   }
-
   /**
    * 执行导入解析
    * 入参兼容三种形态（文件选择、拖拽、网络拉取的快照）：
@@ -114,12 +104,20 @@
     }
     const asBinary = BINARY_EXTS.indexOf(ext) >= 0;
     let input;
+    let decodeNote = '';
     if (typeof Blob !== 'undefined' && realFile instanceof Blob) {
-      // 真实 File/Blob（选文件/拖拽）：FileReader 读取
-      const content = await readFile(realFile, asBinary);
-      input = asBinary
-        ? { arrayBuffer: content, fileName: name }
-        : { text: content, fileName: name };
+      // 真实 File/Blob（选文件/拖拽）：先取字节，文本按 BOM → 严格 UTF-8 → GBK 回落解码（Q-H03）
+      const content = await readFileBytes(realFile);
+      if (asBinary) {
+        input = { arrayBuffer: content, fileName: name };
+      } else {
+        const decoded = QB.Helpers.decodeText(content);
+        input = { text: decoded.text, fileName: name };
+        if (decoded.fallback) {
+          decodeNote = '文件不是合法 UTF-8，已按 ' + decoded.encoding.toUpperCase() +
+            ' 解码；如预览出现乱码，请另存为 UTF-8 后重新导入';
+        }
+      }
     } else if (asBinary) {
       // 二进制快照：必须是 ArrayBuffer，而非 Blob 上的 arrayBuffer() 方法
       if (!file || typeof file.arrayBuffer !== 'object' || file.arrayBuffer == null) {
@@ -132,24 +130,29 @@
         throw new Error('无法识别的文本导入入参：' + name);
       }
       input = { text: file.text, fileName: name };
+      if (file.textEncoding) {
+        decodeNote = '文件不是合法 UTF-8，已按 ' + String(file.textEncoding).toUpperCase() +
+          ' 解码；如预览出现乱码，请另存为 UTF-8 后重新导入';
+      }
     }
-
     const parser = chooseParser(ext, input);
     if (!parser) throw new Error('无法识别 .' + ext + ' 的具体格式（没有解析器接受该内容）');
     // P1-12：解析阶段可能已写图片资产（qbk/docx/apkg），但结果未必落库（校验/容量/重复/取消）。
     // Assets 记账「本次新建」的 id：解析抛错当场回收，成功则随结果返回，未落库由 data-io 回收。
+    // Q-M16：追踪按 token 会话化，token 经 input 透传给解析器的 put/putEntries（并发导入互不覆盖）。
     const trackable = !!(QB.Assets && typeof QB.Assets.startTracking === 'function');
-    if (trackable) QB.Assets.startTracking();
+    const trackToken = trackable ? QB.Assets.startTracking() : null;
+    if (trackable) input.track = trackToken;
     let result;
     try {
       result = await parser.parse(input);
     } catch (e) {
       if (trackable) {
-        try { await QB.Assets.endTrack(true); } catch (e2) { /* 回收失败不掩盖解析错误 */ }
+        try { await QB.Assets.endTrack(true, trackToken); } catch (e2) { /* 回收失败不掩盖解析错误 */ }
       }
       throw e;
     }
-    const assetIds = trackable ? await QB.Assets.endTrack(false) : [];
+    const assetIds = trackable ? await QB.Assets.endTrack(false, trackToken) : [];
     let validated;
     try {
       validated = QB.Adapters.validateQuestions(result.questions || []);
@@ -161,7 +164,7 @@
     // result.meta.manifest 识别重复导入，各调用方不得自行再嗅解析器私有字段。
     return {
       questions: result.questions || [],
-      warnings: (result.warnings || []).concat(validated.warnings || []),
+      warnings: (result.warnings || []).concat(validated.warnings || [], decodeNote ? [decodeNote] : []),
       // errors = 致命错误（材料题 <2 小问）：调用方必须整包拒绝，0 落库（C015/D5=A）
       errors: validated.errors || [],
       format: result.format || ext,
@@ -172,7 +175,6 @@
       assetIds: assetIds
     };
   }
-
   register(QB.JsonImporter);
   register(QB.CsvImporter);
   register(QB.MdImporter);
@@ -181,7 +183,6 @@
   register(QB.QbkImporter);
   register(QB.AnkiImporter);
   register(QB.QuizletImporter);
-
   QB.Importers = {
     register,
     runImport,
