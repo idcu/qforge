@@ -178,6 +178,7 @@ qfshare1:<URL-safe Base64(qbk 字节)>
 - **确定性**：编码只用 `Base64`，无随机数、无时间戳；同一份 `.qbk` 字节永远得到同一个码。跨时刻重新导出会写入新的 `exportedAt/createdAt`，属于另一份包，因此码不同（题包 `checksum` 仍相同）。
 - **上限**：`CONFIG.LIMITS.SHARE_MAX_BYTES = 8 MB`（与网络导入快照上限一致，硬拒绝）；`CONFIG.LIMITS.SHARE_URL_SOFT_LIMIT = 64 KB`（回链字符数软阈值，超过只提示优先发分享码，不阻断）。
 - **先估算后编码（R-19）**：`shareFlow` 在 `encode` 前用 `ShareLink.estimateChars(qbk 字节数) + 回链固定部分长度` 精确估算字符数；超过软阈值先弹窗确认，用户取消则不编码、不生成 1.333× 大字符串（返回 `null`）。返回对象含 `estimatedChars`。
+- **仅题面默认（Q-M17）**：分享弹窗的「包含答案」默认不勾选——未勾选时打包前剥离 `answer`/`blanks`/`reference_answer`/`analysis`/`annotation` 并递归材料题子问题，接收方拿到的是可练习但无法自动判分的题面；勾选后才带答案。分发题包与普通导出不受影响，旧链接/旧题包字节不变。
 - **零网络**：生成端只做 `ShareLink.encode`；接收端 `ShareLink.decode → Importers.runImport({name:'分享码.qbk'})`，与本地选文件导入同一条解析链（含 manifest 校验、图片回写、重复识别）。全程无 fetch、无账号。
 - **唯一实现**：`QB.Base64`（`js/utils/base64.js`）与 `QB.ShareLink`（`js/modules/share-link.js`）；分享页 data URL 也复用 `QB.Base64`，不再保留第二份 btoa 逻辑。
 - 实测：图片/公式/材料三库往返 3/3，qbk 1,431 / 1,273 / 1,883 B，分享码 1,917 / 1,707 / 2,520 字符；fetch 0 次（见 `docs/BENCH.md` C011 段）。
@@ -243,7 +244,7 @@ QB.Package.findDuplicate(bankId, manifest) / latestForPackage(bankId, packageId)
 
 ## 7. 测试
 
-- `scripts/exporter.test.mjs`：导出功能单元测试（**199** 项断言），覆盖六题型、CSV 转义、BOM、JSON/CSV/MD 往返、错题 wrongCount、收藏、乱序隔离、**材料题五格式分流与 18/19 列多行块往返（M2/M4，23 项）**、**材料题 JSON 嵌套 material+children 往返（6 项）**、**JSON 内容校验和（导出/一致/篡改警告，4 项）**、**历史记录四格式（11 列/半对/切出/用时小数/格式白名单拒绝）**、注册表异常。
+- `scripts/exporter.test.mjs`：导出功能单元测试（**256** 项断言），覆盖六题型、CSV 转义、BOM、JSON/CSV/MD 往返、错题 wrongCount、收藏、乱序隔离、**材料题五格式分流与 18/19 列多行块往返（M2/M4，23 项）**、**材料题 JSON 嵌套 material+children 往返（6 项）**、**JSON 内容校验和（导出/一致/篡改警告，4 项）**、**历史记录四格式（11 列/半对/切出/用时小数/格式白名单拒绝）**、注册表异常、**Q-M17 分享默认仅题面（20 项）与 M14 填空分隔符导出前提示（8 项）**。
 - `scripts/office-export.test.mjs`：xlsx/docx 二进制导出专项（**1148** 项断言）：CRC32 标准向量、ZIP 部件、表格/文档行往返、538 题两种格式全量判分自洽、错题 17 列、可复现打包、openpyxl 已独立验证可打开（539 行 × 16 列）。
 - `scripts/smoke-test.mjs`：含 538 题真实数据的 JSON/CSV/Markdown 全量往返断言与 xlsx/docx 二进制结构断言；§2.9/§2.10 为材料题 MD/DOCX/TXT 与 CSV/XLSX 往返黄金断言；M4 新增小问乱序/子问分值 22 项、填空空位/答案数不一致 9 项（**646** 项）。
 - 真实桌面 Office（Word/Excel 客户端）的打开验证不在自动化范围（本机无 GUI 环境），结构对齐 OOXML 最小集且经 Python openpyxl/zipfile 校验，已在本文件如实标注。

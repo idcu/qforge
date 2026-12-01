@@ -1,4 +1,4 @@
-﻿# 核心数据契约（ARCHITECTURE-DATA）
+# 核心数据契约（ARCHITECTURE-DATA）
 
 > 接手后最不能猜的一份文档：**存储 schema、键布局、跨标签语义、按需加载边界、Service Worker 缓存规则**。
 > 22 条端到端数据流与历史实测证据见配套附录 [ARCHITECTURE-DATA-FLOWS.md](ARCHITECTURE-DATA-FLOWS.md)（编号 4.1–4.22）。
@@ -169,7 +169,7 @@ QB.LocalAdapter | QB.ApiAdapter   实现（DATA_BACKEND='local' 默认 / 'api'�
 
 ## 8. Service Worker 与缓存
 
-- `sw.js` 顶部 `CACHE='qforge-v103'`，`CACHE_PREFIX='qforge-'`；**任何 `js/**` / `index.html` 改动都要 CACHE +1**。
+- `sw.js` 顶部 `CACHE='qforge-v112'`，`CACHE_PREFIX='qforge-'`；**任何 `js/**` / `index.html` 改动都要 CACHE +1**。
 - install：先预缓存 `CORE`（shell、图标、worker 链、28 个按需文件），再读取已缓存的 `index.html`，把其 `<script src>` 与样式表引用（归一为 `./path`）中尚未覆盖的部分追加预缓存。首屏清单不写死——它就是 `index.html` 的引用顺序，抄一份必然漂移。
 - install 的两次 `addAll` 任一失败都让 install reject（不带残缺缓存激活；旧 SW 继续服务，浏览器下次重试）。`sw-runtime.test` 的 install 段会核对「装完断网后首屏全部可命中」。
 - activate：只删除 `qforge-` 命名空间的旧缓存，然后 `clients.claim()`；不得删除同源其他应用的 CacheStorage。

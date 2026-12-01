@@ -87,7 +87,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/banks/{id}/wrong` | 错题列表 |
-| POST | `/api/banks/{id}/wrong` | 记录一次错题（`{ question_id }`，重复则 `wrong_count+1`） |
+| POST | `/api/banks/{id}/wrong` | 记录一次错题（`{ question_id }`，重复则 `wrong_count+1`）。可选 `event_id` 幂等键：**同一 `event_id` 重复提交不重复计数**（参考后端已实现），供批量加入的重试去重；未提供时行为不变 |
 | DELETE | `/api/banks/{id}/wrong/{questionKey}` | 移除错题 |
 | DELETE | `/api/banks/{id}/wrong` | 清空错题 |
 | GET | `/api/banks/{id}/favorites` | 收藏列表 |
@@ -181,7 +181,7 @@
 | `questions.insertMany` | `POST /api/banks/{id}/questions/batch`（`op=add`） |
 | `questions.removeMany` | `POST /api/banks/{id}/questions/batch`（`op=delete`） |
 | `progress.wrongList/wrongAdd/wrongRemove/wrongClear` | Progress 的 wrong 端点 |
-| `progress.wrongAddMany(bankId, questions)`（可选，R-02） | 一次批量加入错题；`local-adapter` 整表只读一次、只写一次并返回最终列表；`api-adapter` 当前无批量端点，按 `wrongAdd` 串行（待后端提供批量接口后收敛为 1 请求）；缺失时 `QB.WrongBook.addMany` 串行回退 |
+| `progress.wrongAddMany(bankId, questions)`（可选，R-02） | 一次批量加入错题；`local-adapter` 整表只读一次、只写一次并返回最终列表；`api-adapter` 无批量端点，按 `wrongAdd` 有界并发调用并**只重试失败项**（每条带稳定 `event_id`，服务端按幂等键去重），部分失败时抛 `PARTIAL_BATCH` 并带 `added/failed/list`；缺失时 `QB.WrongBook.addMany` 串行回退 |
 | `progress.favoriteList/favoriteToggle/favoriteClear` | Progress 的 favorites 端点 |
 | `progress.historyList/historyAdd/historyUpdate/historyRemove/historyClear` | history 端点（`historyUpdate` → `PATCH /api/history/{id}`） |
 | `progress.sessionSave/sessionLoad/sessionClear` | session 端点 |

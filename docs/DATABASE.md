@@ -66,7 +66,8 @@ users 1 ──<（wrong_questions / favorites / attempts / sessions）   # 多�
 | `qb:meta:schemaVersion` | —（前端元数据） | 本地 schema 版本号；当前 **6**（v2 contentHash → v3 题目分片 → v4 分片一致修复 → v5 hash 64 位 + per-hash 复习 + 分段日志 → **v6 存储底座迁 IndexedDB**），启动时由 `Migration.run({force?})` 幂等升级（v1→…→v6 链式；已是 6 且后端已切换时为空操作）。**reviewMeta 子布局版本 v3→v4 独立于 schema 6**：不触发全量迁移，`Migration.run` 每次启动对旧清单做一次幂等压缩（失败保留原清单，应用按物理键枚举照常可用） |
 | `qb:meta:storageBackend` | —（运行期引导标记，**始终 LocalStorage**） | 后端选择：`'idb'` / `'ls'`（用户显式回退，不再自动升级）/ `'ls-fallback'`（IDB 不可用或读失败）/ 缺失（首次，仍用 LS 待 v6 迁移）。不进备份、恢复 replace 不删除 |
 | `qb:meta:lsMigratedAt` | —（运行期引导标记，**始终 LocalStorage**） | LS→IDB 迁移完成时间（ISO）；用于展示与诊断，不进备份 |
-| `qb:meta:lsBackupState` | —（运行期引导标记，**始终 LocalStorage**） | LS 旧数据处置状态：`retained`（迁移完成、等待下次启动校验后自动清理）/ `cleaned`（已清理，自动或手动）/ `rollback-current` / `rollback-snapshot` / `idb-unavailable`；不进备份 |
+| `qb:meta:lsBackupState` | —（运行期引导标记，**始终 LocalStorage**） | LS 旧数据处置状态：`retained`（迁移完成、等待下次启动校验后自动清理）/ `retained-blocked`（清理前覆盖门禁发现 IDB 缺键，保留 LS 备份）/ `cleaned`（已清理，自动或手动）/ `rollback-current` / `rollback-snapshot` / `idb-unavailable`；不进备份 |
+| `qb:meta:lsCleanupBlocked` | —（运行期引导标记，**始终 LocalStorage**） | 清理门禁的阻断记录：`{at, checked, missing, samples[]}`（Q-H02）；不进备份 |
 | `qb:meta:lsCleanupAt` | —（运行期引导标记，**始终 LocalStorage**） | 清理 LS 旧数据的时间（ISO；自动清理与手动清理共用）；不进备份 |
 
 **字段命名转换**：前端 camelCase（`contentHash`/`createdAt`）↔ 数据库 snake_case（`content_hash`/`created_at`）。迁移脚本按此映射批量 POST 到 `/api/banks/{id}/questions/batch`。

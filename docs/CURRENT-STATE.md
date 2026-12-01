@@ -9,14 +9,14 @@
 | 项 | 当前值 | 事实源 | 谁复核 |
 |---|---|---|---|
 | 应用版本 | **1.0.3** | `package.json` 与 `js/config.js` | `check-release`（≥ 台账） |
-| SW 缓存 | **qforge-v103** | `sw.js` 的 `CACHE` | `check-release`、`sw-runtime` |
+| SW 缓存 | **qforge-v112** | `sw.js` 的 `CACHE` | `check-release`、`sw-runtime` |
 | 上次对外发布 | 1.0.3 / qforge-v89 / 2026-11-14 | `docs/release-ledger.json` | `check-release` |
 | 存储 schema | **7** | `js/modules/migrate-core.js` | `migrate` 套件 |
 | contentHash 版本 | **3**（64 位） | `js/utils/question-id.js` | `smoke` / `shard` 套件 |
-| 测试规模 | **43 个运行项（冒烟 + 42 套件）**，**7037 / 7037 通过** | `scripts/docs-baseline.json`（2026-11-30 W3 收口 `--write` 刷新，同日实跑） | `test-all`、`docs-check --static` |
+| 测试规模 | **43 个运行项（冒烟 + 42 套件）**，**7451 / 7451 通过** | `scripts/docs-baseline.json`（2026-12-01 批次 6 收尾轮 `--write` 刷新，同日实跑） | `test-all`、`docs-check --static` |
 | 性能门禁 | **64 项阈值** | `scripts/bench.mjs` 的 `GATE_TOTAL` | `bench --assert` |
-| 首屏体积 | 共 95 个文件（87 个 index 内联 js），**347.2 KB gzip / 923.4 KB raw** | 2026-11-30 W3 逐文件 `gzip -9` 实测（Node 26.13 / zlib 1.3.2.1） | `docs-check --static` |
-| 代码规模 | 109 个 `js/**` 文件 / 24,957 行（含空行；非空 23,254 行） | 递归读取 `js/**/*.js` | 人工脚本复算 |
+| 首屏体积 | 共 95 个文件（87 个 index 内联 js），**366.8 KB gzip / 977.0 KB raw** | 2026-12-01 批次 6 收尾轮逐文件 `gzip -9` 实测（Node 26.13 / zlib 1.3.2.1） | `docs-check --static` |
+| 代码规模 | 109 个 `js/**` 文件 / 26,094 行（含空行；非空 24,333 行） | 递归读取 `js/**/*.js` | 人工脚本复算 |
 | 提交 | HEAD `6669c86`，542 个提交，最后提交 2026-11-24 | `git rev-list --count HEAD` | —— |
 | 审计评分 | **7.6 / 10**；70 条风险（9 高 / 19 中 / 36 低 / 6 信息） | [审计落档](QUALITY-AUDIT-2026-11-30.md) | 本轮人工复核 |
 
@@ -28,10 +28,11 @@
 | `scripts/docs-baseline.json`（旧） | 330.7 | 882.3 | 2026-11-15T11:29Z | 历史值；2026-11-30 W1 已刷新 |
 | `scripts/docs-baseline.json`（W1 记录，历史） | 333.1 | 889.3 | 2026-11-30 W1 收口 | 历史值；2026-11-30 W2 已刷新 |
 | `scripts/docs-baseline.json`（W2 记录，历史） | 340.2 | 906.8 | 2026-11-30 W2 收口 | 历史值；2026-11-30 W3 已刷新 |
-| `scripts/docs-baseline.json`（现行） | 347.2 | 923.4 | 2026-11-30 W3 收口 | **是**：P0-03a 起基线的 `firstScreen` 也参与比对（缺字段/与实测不一致即红） |
-| 终局实测（2026-11-30 收口） | 347.2 | 923.4 | 2026-11-30 | 是（gzip 与 raw 都参与：文档值、基线值、实测值三者对齐） |
+| `scripts/docs-baseline.json`（W3 记录，历史） | 347.2 | 923.4 | 2026-11-30 W3 收口 | 历史值；2026-11-30 审计修复轮已刷新 |
+| `scripts/docs-baseline.json`（现行） | 352.2 | 937.8 | 2026-12-01 高严重度残留修复轮 | **是**：P0-03a 起基线的 `firstScreen` 也参与比对（缺字段/与实测不一致即红） |
+| 终局实测（2026-11-30 审计修复轮收口，历史） | 350.1 | 931.5 | 2026-11-30 | 历史值；2026-12-01 已刷新 |
 
-差异来源：2026-11-24 的 `chore(ngm)` 提交钉住 `@idcu/*` vendor 正式版，首屏引用的 vendor 文件字节随之变化；2026-11-30 W1 给 `scripts/lib/idb-memory.mjs` 补 `IDBKeyRange`、给分片写路径加真读盘校验，再叠加 P0-04~P0-07 的 js 改动，合计较 2026-11-15 基线 +2.4 KB gzip / +7.0 KB raw。**W2 收口**（P1-01…P1-15）再叠加 `statistics/search-filter/answer-normalize/assets/registry/backup/sync-dav/quiz-engine/quota/store/api-adapter/data-io` 的改动，较 W1 记录 **+7.1 KB gzip / +17.5 KB raw**（333.1→340.2 / 889.3→906.8）。**W3 收口**（P2-01…P2-14）再叠加 `app/rich-text/dom-patch/bank-manager/source/loader/exporter*/share-page/quiz-*` 与新增 `loader`、`quiz-session` 两个测试套件，较 W2 记录 **+4.9 KB gzip / +11.4 KB raw**（340.2→347.2 / 906.8→923.4）。三段合计自 HEAD 起 **+14.1 KB gzip / +35.1 KB raw**，全部是修复与新增断言的净增，**首屏没有上限门禁**（只有"文档值＝基线值＝实测值"的记账约束）。
+差异来源：2026-11-24 的 `chore(ngm)` 提交钉住 `@idcu/*` vendor 正式版，首屏引用的 vendor 文件字节随之变化；2026-11-30 W1 给 `scripts/lib/idb-memory.mjs` 补 `IDBKeyRange`、给分片写路径加真读盘校验，再叠加 P0-04~P0-07 的 js 改动，合计较 2026-11-15 基线 +2.4 KB gzip / +7.0 KB raw。**W2 收口**（P1-01…P1-15）再叠加 `statistics/search-filter/answer-normalize/assets/registry/backup/sync-dav/quiz-engine/quota/store/api-adapter/data-io` 的改动，较 W1 记录 **+7.1 KB gzip / +17.5 KB raw**（333.1→340.2 / 889.3→906.8）。**W3 收口**（P2-01…P2-14）再叠加 `app/rich-text/dom-patch/bank-manager/source/loader/exporter*/share-page/quiz-*` 与新增 `loader`、`quiz-session` 两个测试套件，较 W2 记录 **+4.9 KB gzip / +11.4 KB raw**（340.2→347.2 / 906.8→923.4）。三段合计自 HEAD 起 **+14.1 KB gzip / +35.1 KB raw**，全部是修复与新增断言的净增，**首屏没有上限门禁**（只有"文档值＝基线值＝实测值"的记账约束）。**审计修复轮**（Q-H01/H03/H04/H05/H06/M07/M11/M13）再叠加 `ui-renderer-core/app/storage/helpers/source/fsrs/judge-answer/answer-normalize` 等改动，较 W3 记录 **+2.9 KB gzip / +8.1 KB raw**（347.2→350.1 / 923.4→931.5），逐文件来源见 [BENCH.md §3.2-3](BENCH.md)。
 
 **W2 处理（2026-11-30，用户已授权每波一次跟随刷新）**：P1 系列新增断言后跑 `node scripts/docs-check.mjs --write` 刷新基线（6639 → 6807、333.1 → 340.2），并按仓库惯例 `sw.js` CACHE 升 v98 + `sw-runtime.test.mjs --write-baseline`（122 文件摘要）。逐卡动作见各 `backup/P1-*/CHANGES.md` 的「跟随动作」，波级读数列在 `backup/W2/CHANGES.md`。刷新的是"记录值"，不是判定阈值。
 
@@ -46,7 +47,9 @@
 - **本轮新增判据**：`scripts/check-modal-contract.mjs`（弹窗 Promise 契约，自带 `--selftest` 8 条）已接入 `verify:fast`，与 `check-async-hygiene` 同级。
 - **W2 收口实测**：`npm run verify` → **exit=0**；`test-all` 41 项 / 6807 断言 / 0 失败；`bench --assert` 64/64；`check-discipline --strict` 14/14；首屏 340.2 / 906.8；CACHE v98。
 - **W3 收口实测**：`npm run verify` → **exit=0**；`test-all` **43 项 / 7037 断言 / 0 失败**；`bench --assert` 64/64；`check-discipline --strict` 14/14；首屏 347.2 / 923.4；CACHE v100（体积收口时为预缓存摘要一致性再 +1）。
-- **终局收口实测（2026-11-30 最后一次全量）**：`npm run verify` **exit=0**；`test-all` 43 项 / 7037 断言 / 61.3 s；`bench --assert` 64 项全过（heapUsed +3.47 MB ≤ 40 MB）；`docs-check --static` 全一致；`check-discipline --strict` 14/14 → L4；体积五个口径全绿（import 61.6/65、export 27.7/30、editor 26.5/27、backup 29.5/30、全包 126.2/129）。
+- **审计修复轮实测（2026-11-30，Q-H01/H03/H04/H05/H06/M07/M11/M13）**：`docs-check` 实跑 **43 个运行项、7086 条断言、0 失败（该轮历史读数）**；`docs-check --static` 全一致；按需包门禁全绿（import 61.9/65、export 27.7/30、editor 26.7/27、backup 29.5/30、全包 126.6/129）；首屏 350.1 / 931.5（较 W3 +2.9 / +8.1，逐文件来源见 [BENCH.md §3.2-3](BENCH.md)）；CACHE v104；本轮未跑 `bench --assert` 与 `npm run verify`，不计入性能门禁结论。
+- **高严重度残留修复轮实测（2026-12-01，Q-H02/Q-H07）**：`idb` 套件 604 断言（+29）全通过；`storage` 185、`migrate` 373、`import-commit` 87 全通过；首屏 351.6 / 935.8（较审计修复轮 +2.1 / +6.3，来源见 [BENCH.md §3.2-4](BENCH.md)）；CACHE v105。
+- **终局收口实测（2026-11-30 W3 最后一次全量）**：`npm run verify` **exit=0**；`test-all` 43 项 / 7037 断言 / 61.3 s；`bench --assert` 64 项全过（heapUsed +3.47 MB ≤ 40 MB）；`docs-check --static` 全一致；`check-discipline --strict` 14/14 → L4；体积五个口径全绿（import 61.6/65、export 27.7/30、editor 26.5/27、backup 29.5/30、全包 126.2/129）。
 
 ## 2. 已知不绿 / 已知无覆盖（不能当作已完成）
 
@@ -69,7 +72,7 @@
 一次判定要同时满足：
 
 1. `npm run verify` **退出码 0**，且输出中没有 `✗` / `FAIL` / `失败` 行；
-2. `test-all` 打印 43 个运行项、7037 / 7037 通过、0 失败（2026-11-30 W3 实跑）；
+2. `test-all` 打印 43 个运行项、7451 / 7451 通过、0 失败（2026-12-01 批次 6 收尾轮实跑）；
 3. `bench --assert` 的 64 项阈值全部通过（不是"允许若干项超阈值"）；
 4. `docs-check --static` 全部一致，`check-release` 通过；
 5. `check-discipline --strict` 0 新增豁免、0 新增问题。
@@ -79,7 +82,7 @@
 **必须知道的盲区**：
 
 - `verify` 里的 `docs-check --static` 读 `scripts/docs-baseline.json`，**不会重跑测试**；改过断言、门禁或首屏文件后，不刷新基线就会出现"文档数字绿、实测已漂移"。
-- 但**不许用 `--write` 把新违规写成基线**：刷新基线只能用于"数字有意的、已审阅的变化"，且必须单独提交、写明原因。当前基线与工作区一致（347.2 gzip / 923.4 raw，7 015 断言，2026-11-30 W3 收口刷新）。
+- 但**不许用 `--write` 把新违规写成基线**：刷新基线只能用于"数字有意的、已审阅的变化"，且必须单独提交、写明原因。当前基线与工作区一致（352.2 gzip / 937.8 raw，7 115 断言，2026-12-01 审计修复轮刷新；首屏净增来源见 [BENCH.md §3.2-3](BENCH.md)）。
 - `tests` 的断言计数来自套件自己打印的末行，不是结构化报告；"数字对得上"不等于"断言还在"。
 
 ## 4. 一条命令验证
@@ -96,7 +99,7 @@ npm run verify
 
 只想快速看代码与测试是否还活：`npm run test`（等价于 `check-ngm` + `test-all`，不覆盖文档、发布与性能门禁）。
 
-期望读数：`test-all` 43 个运行项 / 7037 断言 / 0 失败；`bench` 64/64；全部退出码 0。任何一步非 0 都不算绿。
+期望读数：`test-all` 43 个运行项 / 7451 断言 / 0 失败；`bench` 64/64；全部退出码 0。任何一步非 0 都不算绿。
 
 ## 5. 出问题怎么退回上一个 good state
 

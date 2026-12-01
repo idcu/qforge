@@ -1,4 +1,4 @@
-# 性能打点与门禁（BENCH）
+﻿# 性能打点与门禁（BENCH）
 
 > **这份文件是什么**：`DEVELOPMENT.md` 原 §3。
 > **为什么单独成文**：它是读数档案 + 红线，随每次复测追加，与"怎么装环境"无关。
@@ -232,6 +232,40 @@ node --expose-gc scripts/bench.mjs --scale=50000   # 可选规模测量（LocalS
 - 保留为**观测行**（D-13/D-14 存档），只做版本间趋势比对；真机冷启动要用 Performance API 在浏览器采，不在 Node 门禁体系里假装覆盖。
 - 同理：批量写 540、热读 540 也只存档不设阈值（抖动来源与标定负载不同质，见 3-B-2）。
 
+### 3-B-4. 定因记录：verify 上下文里 `insertMany overwrite` / `API P95` 曾同轮双红（2026-12-01）
+
+- **现象**：批次 6 的首次 `npm run verify` 里两条互不相关的门禁同时红——`规模库 insertMany overwrite 81.11 ms > 80.00 ms`、
+  `API P95 67.58 ms > 50 ms`（证据 `.analysis/bench-failures/2026-12-01T03-15-32-998Z-bench-failure.json`：
+  `heapUsed 375.1 MB`、注入开关全空、`uptimeSec 98`）。
+- **结论（已定因）**：**宿主侧外部争用**，不是大堆 GC。两条门禁卡在不同的瓶颈上（纯内存 LS 重写；HTTP + 落盘的参考后端），
+  却在同一轮同时抬高 2.3× / 13×；GC 在两条窗口内的实测占用都是 **0 ms**，而外部 CPU 争用能按剂量复现该形态。
+- **取证方法与读数**（同一份代码，全部本机 Asia/Shanghai）：
+
+  | 条件 | `规模库 insertMany overwrite` | `API PATCH /reviews P95` | 结果 |
+  |---|---|---|---|
+  | 隔离进程 3 次（批次 6 收口） | 35.74 / 36.82 / 33.90 ms | 8.97 / 5.75 / 5.38 ms | 64/64 绿 |
+  | `npm run verify` 内 | 36.31 ms | — | 绿 |
+  | `--cpu-prof`，默认堆 | 32.39 ms | 5.54 ms | 绝对门禁绿；ratio 8.22 红（见下） |
+  | `--cpu-prof --max-old-space-size=512` | 32.99 ms | 4.74 ms | 绝对门禁绿；ratio 8.06 / 14.71 红 |
+  | 6 个占满 CPU 的旁路进程 | 41.14 ms（1.15×） | 5.46 ms | 绝对门禁绿 |
+  | 12 个 | 71.83 ms（2.05×） | 233.02 ms | 双双红 |
+  | 24 个 | 313.82 ms（9.5×） | 1 385.34 ms | 大面积红 |
+  | **历史红点（verify 首跑）** | **81.11 ms（2.3×）** | **67.58 ms（13×）** | 2 红 |
+
+- **GC 侧证据（`--cpu-prof` 解析，探针脚本在 `work/`，不进仓）**：默认堆 80.4 s 采样里 GC 占 **23.2 s / 28.9 %**，
+  但 `insertMany` 相位 1 733 ms 内 GC **0 ms**、`PATCH /reviews` 相位 3 690 ms 内 **0 ms**、`grade` 1 542 ms 内 **0 ms**；
+  把老生代压到 512 MB 后 GC 占比升到 29.4 %，三个相位内仍 **0 ms**，两条绝对门禁读数反而下降（32.39→32.99 / 5.54→4.74）。
+  即：本轮 bench 的 GC 全部发生在**夹具构建**阶段，落不进这两条计时窗口。
+- **为什么排除 GC**：①两条红门禁的耗时窗口里 GC 采样为 0（默认堆与压堆两种条件）；②压堆没有让它们变红；
+  ③`insertMany overwrite` 判的是 5 轮中位，81 ms 中位意味着整个 175 ms 块被**持续**拖慢 2.3×，
+  而 GC 是突发暂停，无法在 5 轮里持续供出这 46 ms/轮；④外部争用按剂量能复现同一形态（1.15× → 2.05× → 9.5×）。
+- **为什么不是代码回归**：同一份代码在隔离进程、verify 内、加探针三种条件下 `insertMany overwrite` 为 32.39–36.82 ms
+  （批次 5 基线 37.29 ms），本轮对这两条路径的净改动只有「每个待写键多一次 `getItem`」与一次 `try/catch`（µs 级）。
+- **副产物（记录在案）**：`--cpu-prof` 会给 SRS 同轮标定比值带来约 +2 %～+5 % 的系统性抬升
+  （gradeMany 8.22 / 8.06，生产形态 14.71），**探针本身就会把 ratio 门禁推红**；因此取证只在 `work/` 下手动跑，
+  不接入 `verify`、不写进 CI。
+- **门禁与阈值一条未动**，也没有引入「判红自动复跑」；本轮不做任何性能参数调整。
+
 ### 3-C. 哪些绝对阈值取三轮中位数、哪些保持单轮（取舍）
 
 门禁的判定量都是中位数，但**单轮取样**在重尾分布上不稳：同一个 HEAD 连跑两次，`IDB 单次评分写入（50000）` 得到 1.13 ms 与 0.60 ms（阈值 1 ms），单样本 max 达 110 ms（GC 长尾）。因此按下面的分工处理，阈值一个都没动（`IDB 单次评分写入` 后来改为最小样本判定，见 **3-B-2**，本节其余分工不变）。
@@ -417,122 +451,12 @@ node scripts/task-timer.mjs report                      # 明细表 + 已完成�
 
 > 启动分阶段水合验收（Phase 0 批次2）的协议、数据与判定见 [BENCH-DATA-HISTORY.md](BENCH-DATA-HISTORY.md)。
 
-### 3.2-1. 2026-11-30 W2 收口：`import` 62→63、全包 125→126（用户裁定，三件事必须一起记）
+### 3.2-1. 历史轮次索引（逐轮记录已迁至 BENCH-HISTORY.md）
 
-**① W1/W2 修复带来的净增（相对 HEAD `6669c86`，按需包并集 28 文件）**
-
-| 文件 | 卡 | gzip 净增 | raw 净增 |
-|---|---|---|---|
-| `js/modules/data-io.js` | P1-12 | +403 | +1 361 |
-| `js/importers/registry.js` | P1-12 | +393 | +1 003 |
-| `js/modules/backup-pack.js` | P1-06 | +348 | +934 |
-| `js/modules/question-editor.js` | P1-11 | +305 | +975 |
-| `js/modules/backup.js` | P1-06 | +238 | +588 |
-| `js/modules/sync-dav.js` | P1-07 | +207 | +534 |
-| `js/modules/exporter.js` | P1-05 文案 / W1 | +99 | +419 |
-| `js/modules/question-manager.js` | P1-10 | +77 | +125 |
-| 合计 | | **+2 070** | **+5 939** |
-
-`import` 包只含其中 4 个文件（`data-io`、`registry`、`backup-pack` 的解析侧、`importers/*`），净增约 **+1.3 KB**；
-全包去重含全部 8 个，净增约 **+2.0 KB**。
-
-**② 开工前这两条本就超线（不是本轮新增的红）**
-
-`HEAD 6669c86` 实测：`import` **62 378 B（60.9 KB）> 62.0 KB（超 90 B）**、全包去重 **126 005 B（123.1 KB）> 125.0 KB（超 605 B）**。
-也就是说本轮开工时 `npm run verify` 的 `check-bundle-size` 已经是红；W2 收口时实测 `import 62.1 / 全包 125.4`，
-即本轮净增后距原上限还差 55 B / 444 B（已做过一轮纯注释压缩 −0.4 KB），但**无论如何都过不了原上限**（基线就超）。
-
-**③ 首屏本轮 +7.35 KB gzip，当前无门禁约束**
-
-首屏（95 文件）从 W1 收口的 333.1 KB gzip / 889.3 KB raw 涨到 **340.2 / 906.8**（+7 350 B gzip / +17 852 B raw）。
-首屏口径**没有上限门禁**（只有 `docs-check --static` 比对"文档值 / 基线值 / 实测值"三者一致），所以这 7.35 KB 是"记账不变红"的净增。
-来源（gzip / raw，字节）：
-
-| 文件 | 卡 | gzip | raw |
-|---|---|---|---|
-| `js/utils/storage.js` | P1-13 | 2 081 | 5 404 |
-| `js/utils/assets.js` | P1-12 | 909 | 2 157 |
-| `js/utils/answer-normalize.js` | P1-10 | 617 | 1 225 |
-| `js/data/store.js` | P1-02 | 589 | 1 177 |
-| `js/data/local-adapter-revlog.js` | P1-01 | 575 | 1 526 |
-| `js/data/api-adapter.js` | P1-05 | 557 | 1 374 |
-| `js/data/local-adapter-questions.js` | P1-04 +417 / P1-10 +139 | 556 | 1 681 |
-| `js/modules/statistics.js` | P1-09 | 383 | 856 |
-| `js/utils/quota.js` | P1-14 | 299 | 787 |
-| `js/data/local-adapter-banks.js` | P1-03 | 236 | 398 |
-| `js/modules/search-filter.js` | P1-10 | 220 | 416 |
-| `js/modules/quiz-engine.js` | P1-08 | 189 | 471 |
-| `js/app.js` | P1-13 | 139 | 380 |
-| 合计（13 文件，其余 82 文件 0 变化） | | **7 350** | **17 852** |
-
-注意口径差异：上表是**首屏（常驻主包）**，不是按需包；本轮 P1 卡改的 `data-io / backup / registry / sync-dav / question-editor` 等
-**全部在按需包里、不在首屏**，所以"按需包 +2.1 KB"与"首屏 +7.35 KB"是两套互不重叠的账。
-raw 涨得比 gzip 快（7 350 → 17 852，压缩比 0.41）的原因是本轮新增 785 行 js 中注释占 186 行（24%），中文注释 3 B/字且重复度低；
-纯代码部分的压缩比约 0.30。测试文件（`scripts/**`，断言 6639→6807）**不计入首屏**，对体积贡献 0 字节。
-
-### 3.2-2. 2026-11-30 W3 收口：首屏 +4.9 KB、按需包并集 +2 712 B（后者已超线，待裁定）
-
-**① 首屏（95 文件，无上限门禁，只有三者一致的记账约束）**
-
-W2 收口 `340.2 KB gzip / 906.8 KB raw` → W3 收口 `**345.1 / 918.2**`（+4.9 KB gzip / +11.4 KB raw，按文档 0.1 KB 精度）。
-W3 只动了 9 张卡的源码，逐卡 gzip 净增（`js/**`，与各自 `backup/P2-0x` 原件逐文件 `gzip -9` 相减）：
-
-| 卡 | gzip 净增 | 主要文件 |
-|---|---|---|
-| P2-01 光标/转义 | +716 | `js/app.js` +441、`js/utils/rich-text.js` 等 |
-| P2-02 DomPatch 多根 | +786 | `js/modules/dom-patch.js` +786 |
-| P2-03 可访问性 | +317 | `js/modules/bank-manager.js`、`js/styles` 快照相关 |
-| P2-04 Loader/Source 原子性 | +1 123 | `js/modules/source.js` +699、`js/modules/loader.js` +424 |
-| P2-05 选项删除 | +403 | `js/modules/question-editor.js` +403 |
-| P2-06 CSS 重复定义 | +6 | 样式去重（净零） |
-| P2-07 答题/复习边界 | +1 319 | `js/modules/exam-timer.js` +514、`js/modules/quiz-session.js` 新增 |
-| P2-08 导入器健壮性 | +1 247 | `js/importers/csv-importer.js` +650、`xlsx-importer.js` +295 |
-| P2-09 分享/下载/迁移防线 | +1 465 | `js/modules/share-page.js` +411、`data-io.js` +358、`migrate-core.js` +245、`rich-text.js` +235、`exporter.js` +216 |
-
-其中落在**按需包**（并集 28 文件）的是 P2-08（+1 247）与 P2-09（+1 465）；其余卡改的是首屏文件。
-
-**② 已处置（2026-11-30 用户裁定：先真回收，再放宽）**
-
-W3 收口时三口径超线的原始读数（逐文件 gzip -9）：
-
-```text
-  import    64.1 /  63.0 KB  ✗ 超 1.1 KB（19 个文件）
-  export    29.6 /  29.0 KB  ✗ 超 0.6 KB（7 个文件）
-  全包去重   128.7 / 126.0 KB  ✗ 超 2.7 KB（28 个文件）
-```
-
-归因：W3 的 P2-08 +1 247 B（csv/xlsx/adapters，在 `import` 内）、P2-09 +1 465 B（`share-page`/`data-io`/`migrate-core`/`rich-text`/`exporter`）、
-P2-10 +40 B、P2-12 ≈+250 B；开工前 125.4 KB 距 126.0 只有 0.6 KB 余量，三张卡合计 ≈+3.3 KB，是新增代码顶破，不是基线漂移。
-
-**第一步：真回收 2 598 B（逐文件 gzip -9 实测，删前→删后）**
-
-| 项 | 文件 | 删前 | 删后 | 回收 |
-|---|---|---|---|---|
-| 死代码：读取半区 89 行（含另一项目 DXF 的 `known()` 列白名单），保留 `build`/`colLetter` | vendor `xlsx-read/src/vendor/xlsx.js` | 3 331 | 1 400 | 1 931 |
-| 纯重复头块（与 `docs/` 同一份信息、无约束性措辞） | `adapters-table.js` / `line-parser.js` / `json-importer.js` / `docx-importer.js` | — | — | 124 / 219 / 117 / 225 |
-| 合计（门禁口径） | — | — | — | **2 598** |
-
-vendored 包里的 `readRows` 在本仓库 0 引用（读取走 `core.js` 的 `createXlsxReader`），删除后 `Xlsx` 只导出 `build`/`colLetter`；
-`xlsx-core.mjs` 里那份读取仍在（该文件不在四个包内，对门禁 0 影响），因此 L-36 的列号判据仍在两份生效实现里。
-**含约束内容的 21 个头块全部保留**（如「引号只在字段开头进入引号态」「`cloze` 一律降级」「对外契约逐键不变」「不剥离单个下划线 `_`」等），
-逐条理由见 `backup/bundle-slim/CHANGES.md`。
-
-**第二步：放宽上限（用户裁定：W4 还有 4 张卡，不为体积第四次停下）**
-
-`import 63→65`、`export 29→30`、`__all__ 126→129`（`editor`/`backup` 不动）。净放宽属 1 KB 量级，
-且是「先减 2.6 KB、再加 3 KB 线」的组合，不是单纯抬阈值。
-
-**收口实测（`node scripts/check-bundle-size.mjs`）**
-
-| 口径 | 字节 | KB | 上限 | 余量 |
-|---|---|---|---|---|
-| `import` | 63 110 | 61.6 | 65.0 | **3 450 B / 3.4 KB** |
-| `export` | 28 383 | 27.7 | 30.0 | **2 337 B / 2.3 KB** |
-| `editor` | 27 183 | 26.5 | 27.0 | 465 B / 0.5 KB |
-| `backup` | 30 229 | 29.5 | 30.0 | 491 B / 0.5 KB |
-| 全包去重 | 129 191 | 126.2 | 129.0 | **2 905 B / 2.8 KB** |
-
-即：三个原本超线的口径现在都有 ≥2.3 KB 余量，门禁通过 ✅。
+2026-11-30 W2（§3.2-1）/ W3（§3.2-2）与 2026-12-01 高严重度（§3.2-4）、批次 2/3（§3.2-5）四轮的
+体积收口原始记录（逐文件 gzip/raw、放宽裁定、真回收复核）已**整段**迁到
+[BENCH-HISTORY.md](BENCH-HISTORY.md)，本文件不再重复；`§3.2-4`/`§3.2-5` 这两个编号在 HISTORY 里继续沿用。
+本文件保留：体积纪律 §3.2-3、最近两轮 §3.2-6 / §3.2-7，以及全部现行判定口径与阈值。
 
 ### 3.2-3. 体积纪律：首屏只减不增 + 超线先真回收（2026-11-30 立约）
 
@@ -561,4 +485,49 @@ vendored 包里的 `readRows` 在本仓库 0 引用（读取走 `core.js` 的 `c
    靠放宽过线。
 5. **记录位置**：本节 + `backup/<名>/CHANGES.md`（原件哈希、改动清单、回滚命令）。不另写脚本、不加新门禁。
 
+**2026-11-30 审计修复净增（Q-H01/H03/H04/H05/H06/M07/M11/M13）**
+
+- 当轮实测首屏为 350.1 KB gzip、931.5 KB raw（较 W3 基线 347.2 / 923.4 净增 +2.9 / +8.1）；该值已被 §3.2-4 覆盖，仅作历史记录。
+- 净增来源（逐文件 `gzip -9` 差值，仅列首屏/共用文件；不精确可加）：
+  `ui-renderer-core.js` +603 gz（弹窗层栈）、`app.js` +422（persist 申请与提示）、`helpers.js` +497（BOM/GBK 解码）、
+  `storage.js` +287（合并回写写队列）、`source.js` +183（远端编码回落）、`answer-normalize.js` +343（非 A–Z 标识）、
+  `judge-answer.js` +153（空材料题）、`fsrs.js` +111（同日下限判据）；另有按需包内文件（registry/migrate/question-manager）。
+- 是否可回收：本轮六项都是审计列明的正确性修复，没有新增 UI/功能；可回收的只有注释与措辞，量级 <0.3 KB，
+  按「含约束内容的注释一律保留」不删。故按本节第①条流程以 `--allow-first-screen-raise` 刷新基线。
+
+### 3.2-6. 2026-12-01 批次 4 静默数据错误 + gradeMany：358.6 KB gzip、956.7 KB raw
+- 较 §3.2-5（见 [BENCH-HISTORY.md](BENCH-HISTORY.md)）净增 +1.1/+2.9；来源：`storage.js` readBack、`local-adapter-revlog.js` 裁剪、`judge-answer.js` pending、`line-parser.js` 行解析。未动阈值/基线。
+
+### 3.2-7. 2026-12-01 批次 5 中危修复：实测首屏 362.6 KB gzip / 967.0 KB raw
+- 较 §3.2-6 净增 +4.0/+10.3；来源：`storage.js` Q-M06、`assets.js`+导入器 Q-M16、`annotation.js` Q-M18、`quiz-session.js`/`ui-renderer-views-quiz.js` Q-M20、Q-M14 26 选项。无新增依赖、未放宽阈值。
+
+### 3.2-8. 2026-12-01 批次 6 低危收口：实测首屏 366.8 KB gzip / 977.3 KB raw
+- 较 §3.2-7 净增 **+4.2 KB gzip / +10.3 KB raw**（362.6/967.0 → 366.8/977.3，逐文件 `gzip -9` 实测差值）。
+- 首屏来源（gzip / raw，字节）：`storage.js` Q-L01/L02/L03/L04/L08 **1 785 / 5 374**、`store.js` Q-L05/L06/L07 **734 / 1 591**、
+  `fsrs.js` Q-L11 **395 / 874**、`statistics.js` Q-L12 **380 / 1 106**、`app.js` Q-L13 **365 / 859**、
+  `helpers.js` Q-L09 **305 / 637**、`exam-timer.js` Q-L11 **165 / 265**、`action-router.js` Q-L13 **116 / 193**、
+  `history.js` Q-L12 **2 / −171**（委托 `Statistics.overview`，净删一段重复统计）；合计 ≈ +4 247 B / +10 728 B。
+- 两处「非功能」增量：①`store.js` 的 `reportLsParseError` 走 `Store.onParseError` 钩子、由 `storage.js` 在
+  `initStore` 注册（不这么做 `data.store ↔ utils.storage` 会形成未登记双向环，`check-deps` 直接红）；
+  ②`_writeNow` 的补偿式回滚要按批保存旧原文。两项合计约占本轮首屏增量的一半。
+- 按需包同轮：`sqlite-reader.js` +448 gzip（import）、`question-manager.js` +70（editor）、`share-page.js` +234（export）、
+  `backup-pack.js` +42（backup）；收口实测 `import 63.6/65.0`、`export 28.2/30.0`、`editor 27.0/27.0`、`backup 29.6/30.0`、
+  全包 `128.9/129.0` —— **五口径全绿，未放宽任何上限**（editor 余 0.0 KB、全包余 0.1 KB，下一张卡必须先真回收再加代码）。
+- 2026-12-01 包清单回收（同轮追加，非注释档）：`import` 移出 `dsv.js` + `xlsx.js`（写侧，导入链路 0 引用）**−2 899 B**、
+  `export` 移出 xlsx 读侧 `core.js` **−4 160 B**；`loader.js` 清单同步使首屏 raw **−200 B**（977.5→977.3，gzip 仍 366.8）。
+  回收后 `import 60.7/65.0`（余 4.3 KB）、`export 24.2/30.0`（余 5.8 KB），`editor 27.0/27.0`、`backup 29.6/30.0`、
+  全包 `128.9/129.0` 不变（被移出的文件仍被另一个包引用，去重后仍计一次）。调用点证据与运行时可达性判断见
+  `2026-11-30/audit-fix/10-batch6-low/CHANGES.md`「包清单回收」段。
+- 断言 7,339 → **7,418**（+79）；门禁仍 64 项；本轮未改 bench 脚本与 `scripts/bench-baseline.json`。
+- 同轮性能复跑（批次 6 收口，隔离进程 3 次）：`规模库 insertMany overwrite` 35.74 / 36.82 / 33.90 ms（批次 5 为 37.29 ms）、
+  `API PATCH /reviews P95` 8.97 / 5.75 / 5.38 ms，门禁 64/64 绿。verify 内首跑曾出现 81.11 ms / 67.58 ms 的同轮双红，
+  见 §3-B-4 的未定因记录（**不按 flake 结案**）。
+
+### 3.2-9. 2026-12-01 批次 6 收尾：全包上限 129→130（负控验证）+ Q-M17/M14 落地
+
+- **改判据的理由**（用户裁决 O2）：全包只剩 94 B，而 Q-M17（分享默认仅题面）与 M14（填空分隔符导出前提示）实测最小增量 **+536 B**、含弹窗文案与注释 **+853 B**；同轮可回收仅空行 418 行 **−213 B**、死代码 `writeQuestions`（首屏 gzip −54 B / raw −307 B）、重复实现 `childTypeOptions` **−20 B**，仍不足。故只把 `__all__` 129→130（四个分包上限 30/65/27/30 一律不动），`check-bundle-size.mjs` 头部写明本轮净回收与净放宽。
+- **负控（新上限两侧各一次；合成样本让四包各自在上限内，只让全包越线）**：全包 132 962 B（129.8/130.0）→ **exit 0 判绿**；同一构造把 export 样本加 400 B 到 133 345 B（130.2/130.0）→ **exit 1 判红**，报 `✗ 全包去重 超限：130.2 > 130.0 KB gzip（超 0.2 KB）`，四包自身仍绿。日志 `2026-11-30/audit-fix/10-batch6-low/negative/nc15-size-gate.log`。
+- **零语义回收（逐文件 gzip 实测）**：按需包并集 25 个文件删空行 418 行 **−213 B**（模板字符串/块注释内空行 64 处保留——RECLAIM.md 的 276 B 含这 64 处，删了会改运行时文本）；`migrate-legacy.writeQuestions`（全仓 0 调用）**−54 B**；`question-editor.childTypeOptions`（与 `typeOptions` 逐字相同）**−20 B**。
+- **落地增量（export 包，含注释）**：Q-M17 `stripAnswers`（answer/blanks/reference_answer/analysis/annotation，递归材料子问题）+ 分享弹窗「包含答案」（默认不勾选）+ 分享结果「仅题面」说明 + `withAnswers` 透传；M14 分隔符计数（`/[；;|、]/`，递归子问题）+ 文本/表格格式导出前提示（JSON/.qbk 不提示）。实测 `import 60.6/65.0`、`export 25.1/30.0`、`editor 26.9/27.0`、`backup 29.5/30.0`、全包 **129.6/130.0**（余 0.4 KB）。
+- 首屏 **366.8 KB gzip / 977.0 KB raw**（gzip 持平，raw −0.3 KB 来自删死代码）；断言 7,418 → **7,451**（+33，exporter 套件 223→256）；负控：停用剥离 → 4 条转红（`nc16-qm17-strip-off.log`）、停用提示 → 2 条转红（`nc17-m14-hint-off.log`）。
 

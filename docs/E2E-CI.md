@@ -11,7 +11,13 @@ node scripts/e2e-ci.mjs --only=s1,s2           # 只跑指定场景
 $env:QFORGE_CHROME='D:\path\to\chrome.exe'; npm run e2e   # 显式指定浏览器
 $env:QFORGE_E2E_HEADED='1'; npm run e2e        # 本地看有头窗口（默认 headless）
 $env:QFORGE_E2E_HARD_LIMIT_MS='3000'; npm run e2e         # 缩短硬超时，用于演练取证路径
+node scripts/build-staging.mjs --out .analysis\dist --version v1.0.3 --assert
+$env:QFORGE_E2E_ROOT='.analysis\dist'; npm run e2e        # 同一套六场景改跑发布产物（dist 入口）
 ```
+
+- 静态根默认是仓库根（源码入口）。`QFORGE_E2E_ROOT`（相对仓库根或绝对路径）把同一套场景切到
+  `build-staging` 产物上跑：断言、场景顺序、产物目录都不变，只换被服务的那份文件。
+  两者都要跑：源码入口证明工作区可用，dist 入口证明「带 `?v=` / 版本化 `CACHE` 的发布形态」也可用。
 
 - 浏览器探测顺序：`QFORGE_CHROME` / `QFORGE_BROWSER` → Windows（Edge 优先）→ Linux（google-chrome / chromium）。
   找不到时脚本直接报错退出，不静默跳过。

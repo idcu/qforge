@@ -114,14 +114,15 @@ r = hard/good/easy（召回，G≥2）：
 hardPenalty = (r=hard) ? w15 : 1；easyBonus = (r=easy) ? w16 : 1
 
 同日复习（elapsed < 1 天，short-term）：
-    S′_s = S · e^(w17·(r−3+w18)) · S^(−w19)   （G≥2 时下限 max(S′_s, S)，即同日不降）
+    S′_s = S · e^(w17·(r−3+w18)) · S^(−w19)   （G≥3 即 good/easy 时下限 max(S′_s, S)，同日不降；
+                                                again/hard 不设下限，对齐官方 rating ≥ 3 判据）
 ```
 
 黄金对照（默认权重，py-fsrs 6.3.2 独立复算，自动化断言在 `scripts/fsrs.test.mjs`）：
 
 - S=10、D=5、R=0.9、good → **S′=32.026729**（4.5 版为 29.01）；R=1 时 S′=S（不增长）。
 - 难度 D′(输入 5)：again 8.341762 / hard 6.665995 / good 4.990228 / easy 3.314461。
-- 遗忘 S′_f(5,10,0.9)=1.391987；同日 S′_s(10)：again 3.051249 / hard·good 10 / easy 15.534308。
+- 遗忘 S′_f(5,10,0.9)=1.391987；同日 S′_s(10)：again 3.051249 / hard 5.249070 / good 10 / easy 15.534308。
 - 初始 D₀：again 6.4133 / hard 5.112171 / good 2.118104 / easy 1（未钳制 D₀(4)=−4.771631，即均值回归目标）。
 
 下次间隔按 `R(interval, S′) = 0.9` 反解并**按整日取整**（`round`，下限 1 天、上限 36500 天）。目标保留率 0.9 时间隔恰等于稳定度（官方定义：S 使 R(S,S)=0.9）。

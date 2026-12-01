@@ -86,9 +86,9 @@ WebDAV 密码的解密密钥（不可导出 CryptoKey）存独立 IDB 库 `qforg
    - **校验粒度实测结论（2026-11-02）**：20k 分阶段采样中，v5→v6 阶段峰值 +70.00MB 与写路径回读采样同步出现；`MIG_SKIP_VERIFY=1` 隔离实验仅把该阶段峰值降到 +58.13MB（校验约占 12MB / 84ms），`MIG_SKIP_WRITE=1` 则 +0.00MB——**瓶颈是 IDB 单条 put 的结构化克隆与回读克隆本身（O(data)），不是校验批次大小**。改用 range `getAll` 每批一次回读的尝试实测峰值/耗时双双变差（20k 70.05→92.54MB、250.38→437.01ms），已按数据回退，保留逐键 `get` 回读。因此原始峰值仍随题量线性，本阶段只收紧门禁、不宣称线性已消除（数据见 [DATABASE.md](DATABASE.md) §9.2）。
 8. 全部一致 → 写 `meta:storageBackend='idb'` + `lsMigratedAt`，`lsBackupState='retained'`；`QB.Storage.endMigrationBuffer(handle,true)` 丢弃内存迁移产物；`QB.Storage.adoptStore({mode:'idb'})` 切换门面（缓存已在迁移缓冲中，无需额外整库回读克隆）。
 9. 版本戳 `meta:schemaVersion=6`，`await flush()` 确认落盘；释放锁。
-10. **自动清理窗口**：下一次启动 `Store.init()` 检测 `lsBackupState==='retained'` → 先校验 IDB 可读（题目数 >0 且与分片清单一致）→ 自动 `cleanupLegacyLS()`：只保留 BOOTSTRAP_KEYS，写 `meta:lsCleanupAt` 并把 `lsBackupState` 置为 `'cleaned'`；清理后按 BOOTSTRAP_KEYS 重读 LS 刷新缓存。清理失败不删除任何一侧（IDB 数据完好，下次启动可重试），回退仍可走全量备份；备份弹窗仍保留手动「清理旧 LocalStorage」入口。
+10. **自动清理窗口**：下一次启动 `Store.init()` 检测 `lsBackupState==='retained'` → 先过**覆盖门禁** `Store.verifyLSInIdb()`（LS 的每个业务键都必须在 IDB 有值；只判存在、不比值——迁移后用户继续使用，值本来会变）→ 全部有值才自动 `cleanupLegacyLS()`：只保留 BOOTSTRAP_KEYS，写 `meta:lsCleanupAt` 并把 `lsBackupState` 置为 `'cleaned'`；清理后按 BOOTSTRAP_KEYS 重读 LS 刷新缓存。**任一键在 IDB 缺失**（清理/损坏/被回收）→ 不删任何 LS 键，置 `lsBackupState='retained-blocked'` 并写 `meta:lsCleanupBlocked`（检查数/缺失数/样例键），此后启动不再重复校验；清理失败同样不删除任何一侧（IDB 数据完好，下次启动可重试），回退仍可走全量备份；备份弹窗仍保留手动「清理旧 LocalStorage」入口。
 
-幂等/重入：迁移中途中断（标记仍非 `idb`）→ 下次启动按 `meta:migrationProgress.done` 从断点续跑，同名记录覆盖写，最终收敛；多标签并发只有持锁标签执行，未持锁标签**等待切换**；等待超时后按「协作式 + 中断自愈」策略重抢过期锁接管（见步骤 1），切换后补写等待期写入，避免「写 LS 后被清理」的静默丢数据。接管迁移会先快照等待期 `pending/deletes/clear`（`Migration.run` 内部 `adoptStore` 会重置待写队列），迁移成功后经 `_applyPendingWrites` 唯一实现回放，再复位 `_awaiting`（Node 回归：A 崩溃后 B 接管，等待期写的收藏 21/22 全部落 IDB，最终 22 → 刷新仍 22）。
+幂等/重入：迁移中途中断（标记仍非 `idb`）→ 下次启动按 `meta:migrationProgress.done` 从断点续跑，**且必须键集指纹与「已迁前缀值链」（`doneChain`）都一致**才续跑——值被改写就全量重迁，避免把旧值留在 IDB、随后清理又删掉 LS 唯一的新值（Q-H02）；同名记录覆盖写，最终收敛；多标签并发只有持锁标签执行，未持锁标签**等待切换**；等待超时后按「协作式 + 中断自愈」策略重抢过期锁接管（见步骤 1），切换后补写等待期写入，避免「写 LS 后被清理」的静默丢数据。接管迁移会先快照等待期 `pending/deletes/clear`（`Migration.run` 内部 `adoptStore` 会重置待写队列），迁移成功后经 `_applyPendingWrites` 唯一实现回放，再复位 `_awaiting`（Node 回归：A 崩溃后 B 接管，等待期写的收藏 21/22 全部落 IDB，最终 22 → 刷新仍 22）。
 
 ### 9.5 回滚与降级路径
 
@@ -224,4 +224,42 @@ WebDAV 密码的解密密钥（不可导出 CryptoKey）存独立 IDB 库 `qforg
 
 
 > 迁移推进记录（C 步骤2–6 的逐处核对、实测与裁定）见 [STORAGE-MIGRATION.md](STORAGE-MIGRATION.md)。
+
+## 11. schema 版本守卫与全局只读门禁（2026-12-01，Q-M19）
+
+`Migration.currentVersion()` 对 `meta:schemaVersion` 做三分支判定，且在任何写入之前就可能中止：
+
+| 读到的值 | 判定 | 行为 |
+| --- | --- | --- |
+| 缺失 / `null` / `''` | `0` | 新装，正常初始化 |
+| 合法整数（数字或纯数字串，≥0） | 原值 | 正常迁移 / 稳态快速路径 |
+| 负数、小数、非数字、`Infinity` | `SCHEMA_INVALID` | 中止迁移；应用可启动，进入只读 |
+| `> SCHEMA_VERSION`（当前 7） | `SCHEMA_TOO_NEW` | 中止迁移；应用可启动，进入只读 |
+
+只读模式由 `QB.Storage.setReadOnly({code, message, fromVersion})` 置位：`set` / `setSync` / `remove` /
+`forceSync` / 有暂存批次的 `flush` / 防抖 `_writeNow` 全部抛 `READ_ONLY`（`reason` 为原守卫错误码），
+**读、`keys()`、渲染、复习查询不受影响**。`app.js` 同时在状态栏与 `#readonly-banner` 常驻提示
+「只读模式：…（本次启动不会写入任何数据）」；升级应用后重新启动即可恢复写入。测试/诊断可经
+`QB.Storage.readOnly()` 读取门禁状态，`clearReadOnly()` 仅供测试与恢复场景使用。
+
+## 12. Storage 形态约定与读回判据（2026-12-01，Q-M01 / gradeMany 门禁）
+
+**① 新增方法不要写进 `const Storage = { … }` 字面量。** 实测台阶（交替 A/B + 分项微基准）：
+
+| `Storage` 字面量属性数 | 20 键写+flush | 20 键读 |
+| --- | --- | --- |
+| 111 / 112 | ≈23 µs | ≈12.3 µs |
+| 113 起 | ≈27 µs（+17%） | ≈14.8 µs（+17%） |
+
+读路径一字未改也会一起变慢 —— 越过台阶后是**整体属性访问降级**，不是某段代码慢。因此所有新增
+公共方法一律在字面量之后赋值（`Storage.xxx = function …`），现有 `setReadOnly/readOnly/clearReadOnly`
+即此形态；`storage.js` 末尾有同样的就地注释。依据与复测读数见
+`2026-11-30/audit-fix/07-grademany-perf/CHANGES.md`。
+
+**② `readBack` 的判据只认 `_isIdb()`**（Q-M01）。LS 模式直读 LocalStorage 原文；IDB 模式下若
+`QB.Store` 缺失、没有 `readLogicalMany`、或 `Store.available === false`，抛
+`STORAGE_READBACK_UNAVAILABLE`（带 `reason`/`key`/`backend`）——**不得**退回 `_freshValue`
+（那读的是本页 `_cache`/`_pending`，会让「写后回读校验」恒真）。旧实现混用 `Store.available`
+与 `Storage.mode` 两个来源，二者不一致时静默退缓存。
+
 
