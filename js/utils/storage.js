@@ -22,11 +22,39 @@
   'use strict';
   const QB = (global.QB = global.QB || {});
   const PREFIX = (QB.CONFIG && (QB.CONFIG.STORAGE_PREFIX || (QB.CONFIG.STORAGE && QB.CONFIG.STORAGE.PREFIX))) || 'qb';
+  /** Q-M06：无 BroadcastChannel 时的跨标签写入信标（逻辑键，落盘时自动加应用前缀） */
+  const WRITE_BEACON_KEY = 'user:idbWriteBeacon';
+  const BEACON_MAX_KEYS = 200; // 超过则只发「整体失效」信号，避免信标本身过大
+  let beaconRev = 0;
+  let crossTabWarned = false;
+  /** Q-L02：IDB 事务连续失败次数（模块级，避免给 Storage 字面量加属性——见文件末尾 113 阈值） */
+  let idbRetryStreak = 0;
   const WRITE_DELAY = (QB.CONFIG && QB.CONFIG.STORAGE && QB.CONFIG.STORAGE.WRITE_DELAY_MS) || 200;
 
   function fullKeyOf(key) { return PREFIX + ':' + key; }
   function isBootstrapKey(key) {
     return !!(QB.Store && typeof QB.Store.isBootstrap === 'function' && QB.Store.isBootstrap(key));
+  }
+
+  /**
+   * Q-L01：把一批已改写的 LocalStorage 键按逆序还原成旧原文（null = 原本不存在）。
+   * LocalStorage 没有事务，多键逐条 setItem 一旦中途失败就会留下「分片已写、清单未写」
+   * 的孤儿分片或半新半旧状态；这里用旧原文做补偿，尽量把一批写收敛成「全成或全不成」。
+   * 无法覆盖进程被强杀（LS 没有 WAL），只覆盖可捕获的写入异常。
+   * @param {Array<[string, string|null]>} undo 逆序还原用：键 → 改写前原文
+   * @returns {{ok:boolean, undone:number, error:*}}
+   */
+  function rollbackLsBatch(undo) {
+    let undone = 0;
+    let error = null;
+    for (let i = undo.length - 1; i >= 0; i -= 1) {
+      try {
+        if (undo[i][1] === null) global.localStorage.removeItem(fullKeyOf(undo[i][0]));
+        else global.localStorage.setItem(fullKeyOf(undo[i][0]), undo[i][1]);
+        undone += 1;
+      } catch (e) { error = e; break; }
+    }
+    return { ok: undone === undo.length, undone: undone, error: error };
   }
 
   /* ---------------- LS 落盘失败的自动重试策略（M-17） ----------------
@@ -140,6 +168,24 @@
 
   /** 读解析失败订阅者（与写失败通道分开，避免「数据损坏」被报成「存储已满」） */
   const readErrorListeners = new Set();
+
+  /**
+   * Q-M19 全局只读门禁：schema 过高/不可识别时由 app.js 置位。
+   * 所有写入口（set/setSync/remove/forceSync/flush 的待写批次/_writeNow 定时器）统一拒绝，
+   * 读路径完全不受影响；`READ_ONLY` 错误带 `reason`（原守卫错误码）便于 UI 归因。
+   */
+  let readOnlyInfo = null;
+  function readOnlyError(op) {
+    const info = readOnlyInfo || {};
+    const e = new Error(info.message || '只读模式：已停止写入，现有数据未改动');
+    e.code = 'READ_ONLY';
+    e.reason = info.code || 'SCHEMA_BLOCKED';
+    e.op = op;
+    return e;
+  }
+  function assertWritable(op) {
+    if (readOnlyInfo) throw readOnlyError(op);
+  }
 
   const Storage = {
     NotHydratedError: NotHydratedError,
@@ -299,6 +345,13 @@
      */
     async initStore() {
       if (!QB.Store) return { mode: 'ls', available: false, fallbackReason: 'no-store' };
+      // Q-L05：把 Store 的 LS 原文解析失败接到本层的读失败通道（store 层不反向引用 utils，
+      // 避免 data↔utils 运行期环；钩子只上报、不改变返回值语义）。
+      if (typeof QB.Store.onParseError !== 'function') {
+        QB.Store.onParseError = (key, rawLength, cause) => {
+          this._notifyReadError(new StorageParseError(key, rawLength, cause));
+        };
+      }
       const info = await QB.Store.init();
       this.adoptStore(info);
       return info;
@@ -808,15 +861,29 @@
      * 本方法在 IDB 模式下**真正发出一次 IDB 读**（`Store.readLogicalMany`），并在读前 flush
      * 本页待写，保证「自己刚写的」与「别的标签刚写的」都能被看到。
      * LS 模式与同步实现等价（本来就直读磁盘原文）。
+     * Q-M01：分支判据只认 `_isIdb()`（不再混用 `Store.available`）。IDB 模式下后端不可读时
+     * 抛 `STORAGE_READBACK_UNAVAILABLE`，**不得**退回缓存——否则又变成「自己比自己」。
      * @param {string} key
      * @param {*} defaultValue 缺失时返回（不回退缓存，缺失即缺失）
+     * @throws {Error & {code:'STORAGE_READBACK_UNAVAILABLE'}} IDB 模式但后端无法真读
      */
     async readBack(key, defaultValue) {
+      // Q-M01：判据与 `_isIdb()` 同源。LS 模式本来就直读 LocalStorage 原文，同步等价；
+      // IDB 模式下 `_freshValue` 读的是本页缓存/待写，拿它当「磁盘回读」会让写后校验恒真。
+      if (!this._isIdb()) return this._freshValue(key, defaultValue);
       const S = QB.Store;
-      // 真读盘需要「IDB 模式 + IDB 后端确实可用」两个条件同时成立；否则退回磁盘原文读取
-      // （不改语义：不拿缓存冒充磁盘，只是换一种直读源）
-      if (!this._isIdb() || !S || !S.available || typeof S.readLogicalMany !== 'function') {
-        return this._freshValue(key, defaultValue);
+      const why = !S ? 'no-store'
+        : typeof S.readLogicalMany !== 'function' ? 'no-read-api'
+          : S.available === false ? 'unavailable' : null;
+      if (why) {
+        // 后端不可读 ≠ 键不存在：宁可响亮失败，也不能退缓存冒充磁盘（否则校验/重试判据失效）
+        const err = new Error('读回校验不可用（' + why + '）：后端为 IDB 但 Store 无法真读磁盘（key=' +
+          key + '），已拒绝退回内存缓存');
+        err.code = 'STORAGE_READBACK_UNAVAILABLE';
+        err.backend = 'idb';
+        err.reason = why;
+        err.key = String(key);
+        throw err;
       }
       // 读前先把本页待写落盘，否则「自己刚写的」会被自己的读回判成丢失
       if (this._pending.size || this._ops.size) await this.flush();
@@ -1276,8 +1343,15 @@
 
     /** 本标签写入成功 → 广播键名，其他标签刷新缓存（不广播值，避免重复传输大分片） */
     _broadcastIdbWrite(keys) {
-      if (!this._bc || !keys || !keys.length) return;
-      try { this._bc.postMessage({ type: 'write', keys: keys }); } catch (_) { /* ignore */ }
+      if (!keys || !keys.length) return;
+      if (this._bc) {
+        try { this._bc.postMessage({ type: 'write', keys: keys }); } catch (_) { /* ignore */ }
+        return;
+      }
+      // Q-M06：没有 BroadcastChannel（旧 Safari / 受限环境）时，IDB 写入不触发 storage 事件，
+      // 对端既不合并不告警 → 后续整值写会覆盖。这里写一条 LocalStorage 信标（只带键名）作为兜底；
+      // 连信标都写不了才告警一次（两通道皆无 = 多标签互写不可防）。
+      if (!Storage._writeWriteBeacon(keys)) Storage._warnCrossTabUnsynced();
     },
 
     /**
@@ -1316,7 +1390,14 @@
           const merged = hook.merge(this._cache.get(k), v);
           this._cache.set(k, merged);
           this._charLens.delete(k);
-          if (this._pending.has(k)) this._pending.set(k, merged);
+          if (this._pending.has(k)) {
+            this._pending.set(k, merged);
+            // Q-H01：合并结果必须同步回写事务队列。只改 _cache/_pending 时，flush 仍按
+            // _ops 里的旧值落盘（用本地旧值覆盖对端新值），且 _pending 与 op.value 不等
+            // 导致出队条件永不成立 —— 内存与磁盘长期分叉。覆盖该键的 op 后两者同引用，
+            // 落盘即合并值、随后正常出队；若原 op 已在途，本批写入会在其后再合并一次。
+            this._ops.set(k, { op: 'set', key: k, value: merged });
+          }
         } else {
           this._cache.set(k, v);
           this._charLens.delete(k);
@@ -1400,24 +1481,43 @@
 
     /**
      * LS 模式：一次真实落盘（抛错方决定提示）。
-     * M-16：多键写入中途失败时，已落盘的键**逐键出队**并记进 `error.storagePartial`，
-     * 未落盘的键留在待写队列等待重试——「部分失败」因此是显式事实，而不是
-     * 「内存说写了、磁盘只写了一半、重试又把全部重写一遍」。
+     * M-16：多键写入中途失败时，已落盘的键逐键出队并记进 `error.storagePartial`。
+     * Q-L01：LS 没有事务，故失败时**按逆序把本批已改写的键还原成旧原文**（补偿式回滚），
+     * 再把这些键放回待写队列——磁盘上不留「分片已写、清单未写」的孤儿分片。
      */
     _writeNow() {
+      // Q-M19：只读门禁后，任何残留的防抖/重试定时器都不得再落盘
+      if (readOnlyInfo) { this._cancelSchedule(); return; }
       if (this._awaiting) return; // F2：等待迁移期间不写 LS（切换后统一补写 IDB）
       if (!this._pending.size) return;
       const snapshot = Array.from(this._pending.entries());
       const committed = [];
+      const undo = [];
       let failedKey = null;
       try {
         snapshot.forEach(([key, value]) => {
+          failedKey = key;
+          if (value === undefined) {
+            // Q-L03：JSON.stringify(undefined) 不是字符串，直接 setItem 会落盘字面量 "undefined"，
+            // 之后每次读都解析失败（且键在视图里「存在」）。语义按删键处理，
+            // 与内存里 `_cache/_pending` 的 tombstone 可见性判定保持一致。
+            const rawUndef = global.localStorage.getItem(fullKeyOf(key));
+            global.localStorage.removeItem(fullKeyOf(key));
+            undo.push([key, rawUndef]);
+            this._charLens.delete(key);
+            this._pendingStr.delete(key);
+            this._pending.delete(key);
+            committed.push(key);
+            return;
+          }
           // setSync / set（计费就绪时）已提前序列化（_pendingStr）→ 直接复用；
           // 仅计费未就绪的防抖 set 才需要在这里序列化
           let str = this._pendingStr.get(key);
           if (typeof str !== 'string') str = JSON.stringify(value);
-          failedKey = key;
+          // Q-L01：先取旧原文，写成功后才登记进 undo（失败的那个键本身不需要还原）
+          const beforeRaw = global.localStorage.getItem(fullKeyOf(key));
           global.localStorage.setItem(fullKeyOf(key), str);
+          undo.push([key, beforeRaw]);
           if (typeof str === 'string') this._charLens.set(key, str.length);
           else this._charLens.delete(key);
           this._pendingStr.delete(key);
@@ -1427,16 +1527,28 @@
         this._writeFailStreak = 0; // 一次干净落盘即复位退避计数
       } catch (e) {
         const err = e && typeof e === 'object' ? e : new Error('LocalStorage 写入失败：' + String(e));
+        // Q-L01：补偿式回滚（逆序还原旧原文），并把已出队的键放回待写队列
+        const rb = rollbackLsBatch(undo);
+        if (rb.ok) {
+          committed.forEach((key) => {
+            if (!this._pending.has(key) && this._cache.get(key) !== undefined) {
+              this._pending.set(key, this._cache.get(key));
+              this._pendingStr.delete(key); // 旧文本可能对应旧值，重试时按当前缓存重新序列化
+            }
+          });
+        }
         err.storagePartial = {
           committed: committed.slice(),
+          rolledBack: rb.ok,
+          rollbackUndone: rb.undone,
+          rollbackError: rb.error ? String(rb.error.message || rb.error) : null,
           failedKey: failedKey,
           remaining: Array.from(this._pending.keys())
         };
-        if (committed.length) {
-          console.warn('[Storage] 多键写入部分失败：已落盘 ' + committed.length +
-            ' 个键、待重试 ' + this._pending.size + ' 个键（首个失败键=' + failedKey + '）', err);
-        }
-        // 落盘失败：未落盘的键保留在待写队列（下次重试），错误可观测并上抛，不假装成功
+        console.warn('[Storage] 多键写入失败：首个失败键=' + failedKey + '，已写入 ' + committed.length +
+          ' 个键' + (rb.ok ? '（已整批还原）' : '（还原未完成：' + rb.undone + ' 个）') +
+          '，待重试 ' + this._pending.size + ' 个键', err);
+        // 落盘失败：错误可观测并上抛，不假装成功
         this._notifyError(err);
         throw err;
       }
@@ -1447,6 +1559,8 @@
       // 保持既有 setSync 语义：先落掉普通待写（防抖队列），再写引导键。
       // 否则紧随其后的 adoptStore/initStore 会重置 _pending，未落盘的业务写入被静默丢弃。
       // 等待切换期间照旧不落 LS（业务键门控不变）；IDB 模式的待写由事务队列负责。
+      // Q-L03：引导键传 undefined 同样不能落盘 "undefined"，按删键处理。
+      if (value === undefined) { this._deleteBootstrap(key); return true; }
       const beforeVisible = this._logicalKeyVisible(key);
       if (!this._isIdb() && !this._awaiting && this._pending.size) {
         this._cancelSchedule();
@@ -1493,6 +1607,10 @@
      * IDB 模式串行化事务并返回落盘 Promise（失败时 reject）。
      */
     flush() {
+      // Q-M19：只读门禁下不允许把任何待写批次落盘（读操作不走这里）
+      if (readOnlyInfo && (this._ops.size || this._pending.size || this._clearPending)) {
+        return Promise.reject(readOnlyError('flush'));
+      }
       this._cancelSchedule();
       const run = () => this._flushOps();
       this._flushChain = this._flushChain.then(run, run);
@@ -1500,6 +1618,10 @@
     },
 
     _flushOps() {
+      // Q-M19：只读门禁后，重试链也不得再提交任何写入
+      if (readOnlyInfo && (this._ops.size || this._clearPending)) {
+        return Promise.reject(readOnlyError('flush-ops'));
+      }
       if (this._awaiting) return Promise.resolve(); // F2：等待期不落 LS，切换后统一补写
       if (!this._isIdb()) {
         try {
@@ -1516,6 +1638,7 @@
       this._clearPending = false;
       const payload = (clear ? [{ op: 'clear' }] : []).concat(ops.map((op) => ({ op: op.op, key: op.key, value: op.value })));
       return QB.Store.batch(payload).then(() => {
+        idbRetryStreak = 0; // Q-L02：一次干净提交即复位退避计数
         if (clear) this._pending.clear();
         ops.forEach((op) => {
           // 仅当待写值仍是这一批写入的值才出队；期间被覆盖的新值留给下一批
@@ -1531,13 +1654,28 @@
       });
     },
 
+    /**
+     * IDB 事务失败后的自动重试（Q-L02）。
+     * 以前固定 1 s、无退避也无上限：IDB 持续失败（磁盘满/被占用/隐私模式）时每秒空转且永不收敛。
+     * 现在与 LS 侧同一套规则（复用 `__retryPolicy`）：指数退避 + 次数上限；
+     * 到上限只停自动重试，待写批次仍留在 `_ops`，由下一次用户写入 / flush 再试。
+     */
     _scheduleRetry() {
       if (this._retryTimer) return;
+      const policy = this.__retryPolicy || RETRY_POLICY;
+      const limit = policy.limit || RETRY_POLICY.limit;
+      if (idbRetryStreak >= limit) {
+        console.error('[Storage] IDB 连续 ' + idbRetryStreak + ' 次提交失败，暂停自动重试；' +
+          '待写批次保留（' + this._ops.size + ' 个键），下次写入或 flush 会再试');
+        return;
+      }
+      const wait = Math.min((policy.base || WRITE_DELAY) * Math.pow(2, idbRetryStreak), policy.maxDelay || RETRY_POLICY.maxDelay);
+      idbRetryStreak += 1;
       this._retryTimer = setTimeout(() => {
         this._retryTimer = null;
         if (!this._isIdb() || (!this._ops.size && !this._clearPending)) return;
         this.flush().catch(() => { /* onError 已通知；等下一次用户写入再重试 */ });
-      }, 1000);
+      }, wait);
     },
 
     /**
@@ -1547,6 +1685,7 @@
      *   异步失败经 onError 通知，`await flush()` 可确认落盘。
      */
     setSync(key, value) {
+      assertWritable('setSync'); // Q-M19：只读门禁（含引导键，防止回写旧 schema 戳）
       // 引导键（后端标记/迁移锁/版本戳）必须跨标签同步可见：即使本标签处于等待切换
       // （_awaiting），也不能被等待门控拦住，否则接管时 tryLock 写的锁只留在本页内存。
       if (isBootstrapKey(key)) {
@@ -1582,6 +1721,7 @@
      * IDB 模式下同样走微任务聚合（不额外等待 200ms）。
      */
     set(key, value) {
+      assertWritable('set'); // Q-M19：只读门禁
       if (isBootstrapKey(key)) {
         try { return this._writeBootstrap(key, value); } catch (e) { this._notifyError(e); throw e; }
       }
@@ -1681,6 +1821,12 @@
      * 不影响 await 方拿到错误（onError 已通知；待写保留可重试）。
      */
     forceSync() {
+      // Q-M19：只读门禁下有待写时不落盘；无待写则保持空操作的既有语义
+      if (readOnlyInfo && (this._pending.size || this._ops.size || this._clearPending)) {
+        const p = Promise.reject(readOnlyError('forceSync'));
+        p.catch(() => { /* 调用方未 await 时不产生 unhandledRejection */ });
+        return p;
+      }
       this._cancelSchedule();
       if (this._awaiting) return Promise.resolve(); // F2：等待期强制落盘也保持内存缓冲（避免写入将被清理的 LS）
       if (this._isIdb()) {
@@ -1694,6 +1840,7 @@
 
     /** 删除；LS 模式同步生效，IDB 模式入队删除（缓存立即失效） */
     remove(key) {
+      assertWritable('remove'); // Q-M19：只读门禁（含引导键）
       const beforeVisible = this._logicalKeyVisible(key);
       let oldKnown = this._cache.has(key);
       let oldValue = oldKnown ? this._cache.get(key) : undefined;
@@ -1760,6 +1907,8 @@
     _handleExternalChange(ev) {
       if (!ev || !ev.key || ev.key.indexOf(PREFIX + ':') !== 0) return;
       const key = ev.key.slice(PREFIX.length + 1);
+      // Q-M06：IDB 写入的 LocalStorage 信标（无 BroadcastChannel 环境的兜底通道）
+      if (key === WRITE_BEACON_KEY) { Storage._handleWriteBeacon(ev); return; }
       if (this._isIdb() && !isBootstrapKey(key)) return;
       // 事件到达时底层实键已被对端改写：用物化视图回答「变更前是否可见」
       const beforeVisible = this._logicalKeyVisible(key, true);
@@ -1776,7 +1925,12 @@
             const merged = hook.merge(this._cache.get(key), incoming);
             this._cache.set(key, merged);
             this._charLens.delete(key);
-            if (this._pending.has(key)) this._pending.set(key, merged);
+            if (this._pending.has(key)) {
+              this._pending.set(key, merged);
+              // LS 写队列同样要作废旧序列化：_writeNow 优先复用 _pendingStr，
+              // 不删就会把合并前的旧串落盘（与 Q-H01 同族）。
+              this._pendingStr.delete(key);
+            }
           } else {
             this._cache.set(key, incoming);
             this._charLens.set(key, ev.newValue.length);
@@ -1950,7 +2104,11 @@
         });
         return Array.from(out);
       }
-      QB.Storage.forceSync();
+      // Q-L04：这里原本是无条件 `forceSync()`——只读 API（keys/usageBytes/estimate）在配额满时
+      // 会把「看一眼键列表」变成写失败。修法是把这次冲刷降级为**尽力而为**：失败只保留待写、
+      // 不向上抛（键视图本来就与 `_pending` 求并集，完整性不依赖这次写）；彻底去掉冲刷会让
+      // 同一视图里「待写键在内存、已落盘键在磁盘」的顺序变得不可预期，故保留机会性冲刷。
+      try { QB.Storage.forceSync(); } catch (_) { /* 读路径不因刷盘失败而失败 */ }
       const out = new Set();
       try {
         for (let i = 0; i < global.localStorage.length; i++) {
@@ -2027,7 +2185,13 @@
         this._chunkStates.forEach((states, chunkKey) => {
           const parts = S && S.reviewChunkParts ? S.reviewChunkParts(chunkKey) : null;
           if (!parts || !states) return;
-          Object.keys(states).forEach((hash) => { total += Q.bytesOfValue(QB.KEYS.reviewState(parts.bank, hash), states[hash]); });
+          Object.keys(states).forEach((hash) => {
+            const lk = QB.KEYS.reviewState(parts.bank, hash);
+            // Q-L08：同一 hash 若已在 _cache/_pending 里（本标签刚写过、块内还是旧值），
+            // 上面已按逻辑键计过一次，这里跳过，避免双计。
+            if (this._cache.has(lk) || this._pending.has(lk)) return;
+            total += Q.bytesOfValue(lk, states[hash]);
+          });
         });
         return total;
       }
@@ -2056,6 +2220,69 @@
         source: 'serialized-estimate'
       };
     }
+  };
+
+  /* Q-M19 只读门禁的公共 API：**必须**挂在字面量之后再赋值，不能写进上面的对象字面量。
+   * 实测（work/ab 交替 A/B，model2 微基准、bench gradeMany p25）：Storage 字面量属性数
+   * 111/112 时 set20+flush≈23µs、20 键读≈12.3µs；加到 113 起跳到≈27µs/≈14.8µs（约 +17%），
+   * 读路径一字未改也一起变慢 —— 是字面量属性数越过 V8 阈值导致的整体属性访问降级，
+   * 不是门禁判定本身的成本（把门禁内联/收敛写入都不恢复，只有移出字面量恢复）。
+   * 新增方法请沿用本写法（`Storage.xxx = …`）。 */
+  Storage.setReadOnly = function (info) {
+    readOnlyInfo = Object.assign({
+      code: 'SCHEMA_BLOCKED',
+      message: '只读模式：已停止写入，现有数据未改动'
+    }, info || {});
+    return readOnlyInfo;
+  };
+  Storage.readOnly = function () { return readOnlyInfo; };
+  Storage.clearReadOnly = function () { readOnlyInfo = null; };
+
+  /* ---------------- Q-M06：IDB 跨标签写入的 LocalStorage 信标兜底 ----------------
+   * 新增方法一律写在字面量之外（docs/STORAGE.md §12：字面量属性数到 113 起整体慢 17%）。 */
+  /** 写一条只含键名的信标；写不了返回 false */
+  Storage._writeWriteBeacon = function (keys) {
+    try {
+      const ls = global.localStorage;
+      if (!ls) return false;
+      const list = keys.length > BEACON_MAX_KEYS ? null : keys;
+      ls.setItem(fullKeyOf(WRITE_BEACON_KEY), JSON.stringify({ rev: ++beaconRev, keys: list }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  /** 接收对端信标：按键重读 IDB 合并缓存；keys=null 表示键过多，整体失效按需回源 */
+  Storage._handleWriteBeacon = function (ev) {
+    if (!Storage._isIdb()) return;
+    let d = null;
+    try { d = ev && ev.newValue ? JSON.parse(ev.newValue) : null; } catch (e) { Storage._notifyError(e); return; }
+    if (!d) return;
+    if (Array.isArray(d.keys)) {
+      return Storage._handleIdbExternal({ type: 'write', keys: d.keys }).catch((e) => Storage._notifyError(e));
+    }
+    // 键太多：丢弃本地缓存视图（待写队列保留），下次读取按需从 IDB 回源
+    Storage._cache.clear();
+    Storage._charLens.clear();
+    if (Storage._chunkStates && typeof Storage._chunkStates.clear === 'function') Storage._chunkStates.clear();
+    Storage._invalidateKeys();
+  };
+
+  /** 双通道皆无时一次性告警（IDB 写入既不广播也无信标 → 多标签可能互相覆盖） */
+  Storage._warnCrossTabUnsynced = function () {
+    if (crossTabWarned) return;
+    crossTabWarned = true;
+    const e = new Error('当前环境没有 BroadcastChannel，也无法写 LocalStorage 信标：多标签同时编辑可能互相覆盖' +
+      '（本页数据仍会正常保存）');
+    e.code = 'IDB_CROSS_TAB_UNSYNCED';
+    Storage._notifyError(e);
+  };
+
+  /** 跨标签同步状态（诊断/测试用）：bc=广播通道 · storage=信标兜底 · none=仅本页 */
+  Storage.crossTabSync = function () {
+    const mode = Storage._bc ? 'bc' : (global.localStorage ? 'storage' : 'none');
+    return { mode: mode, warned: crossTabWarned };
   };
 
   // 多标签页：其他标签的写入即时同步到本标签缓存

@@ -8,12 +8,6 @@
 
   /* ---------------- v1 → v2（历史；hash 升到当前版本） ---------------- */
 
-  /** 写题目：已分片的库走分片重写，避免把分片库退化为旧单 blob */
-  function writeQuestions(bankId, list) {
-    if (QB.QuestionShards.metaOf(bankId)) QB.QuestionShards.writeAll(bankId, list);
-    else QB.Storage.set(QB.KEYS.questions(bankId), list);
-  }
-
   /**
    * revlog 历史快照 h 字段按全局映射替换（已删题目的无主 hash 保持原值）；
    * 同时回填 b（题库归属）：旧 revlog 无 b，当旧 hash 在恰好一个题库出现时可确定归属，
@@ -45,13 +39,18 @@
     const banks = await QB.DB.banks.list();
     const globalRenamed = new Map();
     const hashOwners = new Map(); // 旧 hash → 唯一归属 bankId（跨库冲突置 null）
+    const touched = new Set(); // 出现过断点映射的库（无论本轮还是上次残留），收尾统一清理
     let questions = 0;
     let states = 0;
 
     for (const bank of banks) {
       const bankId = bank.id;
       const meta = QB.QuestionShards.metaOf(bankId);
-      const renamed = new Map();
+      // Q-H04：断点重入依据。旧实现只把 old→new 记在内存：分片已改写、版本号未提交时中断，
+      // 重跑时这些分片已是 v3 被跳过 → renamed 为空 → 错题/收藏/复习记录永久挂在旧 hash 上。
+      // 照抄 v4→v5 的断点模式：每批改写分片后把映射落盘，重跑先恢复映射再补全用户数据重映射。
+      const renamed = storedMapping(bankId) || new Map();
+      let dirtyShards = 0;
 
       // 逐片处理：只把在途分片克隆/改写（H1：不把全库物化到内存）。
       // 就地改 contentHash（不复制题目对象）：快照已改为原始 JSON 串，就地改不再破坏回滚；
@@ -83,23 +82,33 @@
       if (meta) {
         for (let i = 0; i < meta.sizes.length; i++) {
           const updated = mapShard(QB.QuestionShards.shardOf(bankId, i));
-          if (updated) QB.QuestionShards.setShard(bankId, i, updated);
+          if (!updated) continue;
+          QB.QuestionShards.setShard(bankId, i, updated);
+          dirtyShards++;
+          // 每 10 片序列化一次（O(n) 映射不宜每片重写）：中断重入时最多丢 10 片的映射，
+          // 与 v4→v5 同一取舍；其余已落盘映射足以把用户数据补回新 hash。
+          if (renamed.size && dirtyShards % 10 === 0) saveMapping(bankId, renamed);
         }
+        if (renamed.size && dirtyShards) saveMapping(bankId, renamed);
       } else {
         // 极少见的 v1 单 blob 布局：v2→v3 会再分片；此处只能整读一次
         const { items } = await QB.DB.questions.list(bankId, {});
         const updated = mapShard(items);
         if (updated) QB.Storage.set(QB.KEYS.questions(bankId), updated);
+        if (renamed.size) saveMapping(bankId, renamed);
       }
       QB.QuestionShards.invalidateIndex(); // C018：直写题目键 → 内存索引失效
       if (!renamed.size) continue;
 
+      touched.add(bankId);
       states += QB.ReviewStore.remap(bankId, renamed);
       QB.HashRemap.remapList(QB.KEYS.wrong(bankId), renamed, QB.HashRemap.mergeWrong, bankId);
       QB.HashRemap.remapList(QB.KEYS.favorite(bankId), renamed, QB.HashRemap.mergeFav, bankId);
     }
 
     remapRevlog(globalRenamed, hashOwners);
+    // 主流程走完才清理断点映射（异常路径由 run() 的快照整体回滚，映射随快照一起还原）。
+    touched.forEach((id) => dropMapping(id));
     return { questions, states };
   }
 

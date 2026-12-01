@@ -75,13 +75,15 @@
             await Storage.ensureQuestionsFull(id);
           }
         }
-        // M-03：先级联、后删元数据（原先顺序相反）。级联任一步失败时，若元数据已经删掉，
-        // 题库会从列表里消失、而题目/复习状态仍留在盘上——用户既看不到也删不掉（不可见孤儿）。
-        // 级联各步都是幂等删除（删已删的键是 no-op），所以失败后重试不会重复扣减或留下半态。
-        handleCascade(id); // 级联清理由唯一入口负责（见下方 cascadeDelete）
       }
+      // Q-M03：先算新列表（这一步可以 await），再让「级联清理 + 题库元数据写」落在
+      // 同一个同步调用栈——Storage 的 IDB 写入按微任务合批，中间没有 await 才会进同一事务。
+      // 旧实现在两者之间 await banks.list()，级联已单独提交；元数据写失败就会出现
+      // 「题库还在列表、题目/用户数据已删空」。现在事务失败会整体回滚，两者都保留。
       const list = (await banks.list()).filter((b) => b.id !== id);
+      if (cascade) handleCascade(id); // 级联清理由唯一入口负责（见 local-adapter-cascade.js）
       Storage.setSync(K.banks, list);
+      await Storage.flush(); // 事务失败在这里 reject（级联与元数据一起回滚，不半删）
       Core.invalidateSchedCache(id); // C019：删库后丢弃该库调度缓存
     }
   };

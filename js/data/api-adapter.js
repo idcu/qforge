@@ -84,6 +84,30 @@
   }
 
   /**
+   * 有界并发的「逐项结算」：任一失败不打断其余项，返回与入参等长的
+   * [{ ok:true, value } | { ok:false, error }]。
+   * 批量写必须用它：`Promise.all` 会在首个失败时整批 reject，把已在途/已成功的
+   * 结果一起丢掉，调用方既不知道该重试哪些项，也只好像素级地重放整批（非幂等写会重复计数）。
+   */
+  async function mapLimitSettled(items, limit, fn) {
+    const list = items || [];
+    const out = new Array(list.length);
+    let next = 0;
+    async function worker() {
+      while (next < list.length) {
+        const i = next++;
+        try { out[i] = { ok: true, value: await fn(list[i], i) }; }
+        catch (error) { out[i] = { ok: false, error: error }; }
+      }
+    }
+    const width = Math.min(Math.max(1, limit | 0), list.length);
+    const pool = [];
+    for (let i = 0; i < width; i++) pool.push(worker());
+    await Promise.all(pool);
+    return out;
+  }
+
+  /**
    * ETag 协商缓存（R-09）：GET 列表带 If-None-Match，304 时复用上次解析结果（0 解析/0 传输）。
    * 键 = 完整 path（含查询串），不同筛选各自独立；写操作后由服务端内容变化自然失效，
    * 不主动清缓存（服务端只在内容一致时回 304）。调用方约定：列表结果为只读。
@@ -377,11 +401,33 @@
     async removeMany(ids) {
       // 契约以 ids 为准（可跨库）：逐库调用批量删除端点，与 local-adapter 的跨库扫描同语义；
       // L-25 起按 API_CONCURRENCY 有界并发（'delete' 幂等，响应顺序不影响合计）。
-      let removed = 0;
+      // Q-M04：任一库失败不再整批 reject 丢掉其它库的结果——先逐项结算，失败的库再重试
+      // 一次（DELETE 幂等）；仍失败则带着已成功条数与失败库上抛，调用方可按幂等语义重试。
       const list = await banks.list();
-      const results = await mapLimit(list, apiConcurrency(), (b) =>
-        req('POST', ROUTES.bankQuestionsBatch(enc(b.id)), { op: 'delete', ids: ids }));
-      results.forEach((res) => { removed += (res && res.removed) || 0; });
+      const run = (b) => req('POST', ROUTES.bankQuestionsBatch(enc(b.id)), { op: 'delete', ids: ids });
+      let pending = list;
+      let removed = 0;
+      let causes = [];
+      for (let round = 0; round < 2 && pending.length; round++) {
+        const settled = await mapLimitSettled(pending, apiConcurrency(), run);
+        const failed = [];
+        const roundCauses = [];
+        settled.forEach((r, i) => {
+          if (r.ok) removed += (r.value && r.value.removed) || 0;
+          else { failed.push(pending[i]); roundCauses.push(r.error); }
+        });
+        pending = failed;
+        causes = roundCauses;
+      }
+      if (pending.length) {
+        const e = new Error('批量删除部分失败：' + pending.length + ' 个题库未完成（已成功删除 ' +
+          removed + ' 条）');
+        e.code = 'PARTIAL_BATCH';
+        e.removed = removed;
+        e.failedBanks = pending.map((b) => b.id);
+        e.causes = causes;
+        throw e;
+      }
       bumpRev(); countCache.clear();
       return { removed: removed };
     }
@@ -393,20 +439,51 @@
       const r = await req('GET', ROUTES.banks + '/' + enc(bankId) + '/wrong');
       return (r.items || []).map(fromWireWrong);
     },
-    async wrongAdd(bankId, question) {
+    async wrongAdd(bankId, question, eventId) {
       const key = QB.makeQuestionKey(question);
-      const r = await req('POST', ROUTES.banks + '/' + enc(bankId) + '/wrong', { question_key: key });
+      const body = { question_key: key };
+      if (eventId) body.event_id = eventId;
+      const r = await req('POST', ROUTES.banks + '/' + enc(bankId) + '/wrong', body);
       return (r.items || []).map(fromWireWrong);
     },
     /**
      * 批量加入（R-02）：服务端暂无批量端点，按既有 wrongAdd 语义逐条调用。
-     * L-25 起按 API_CONCURRENCY 有界并发（单条 add 幂等）；完成后回读一次真实列表，
-     * 避免并发完成顺序导致返回值缺项。
+     * L-25 起按 API_CONCURRENCY 有界并发；完成后回读一次真实列表，避免并发完成顺序导致返回值缺项。
+     * Q-M04：批量写必须可重试且不重复计数——
+     *   ① `mapLimitSettled` 逐项结算，任一失败不丢其余结果；
+     *   ② 每条带稳定 `event_id`（批次号 + 下标），失败项只重试自己；
+     *   ③ 参考后端按 `event_id` 去重：请求已到服务端但响应丢失时，重试不会 `wrong_count+1`。
      */
     async wrongAddMany(bankId, questions) {
       const qs = questions || [];
       if (!qs.length) return progress.wrongList(bankId);
-      await mapLimit(qs, apiConcurrency(), (q) => progress.wrongAdd(bankId, q));
+      const batchId = 'wb-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+      const entries = qs.map((q, i) => ({ q: q, eventId: batchId + ':' + i, key: QB.makeQuestionKey(q) }));
+      let pending = entries;
+      let added = 0;
+      let causes = [];
+      for (let round = 0; round < 2 && pending.length; round++) {
+        const settled = await mapLimitSettled(pending, apiConcurrency(),
+          (e) => progress.wrongAdd(bankId, e.q, e.eventId));
+        const failed = [];
+        const roundCauses = [];
+        settled.forEach((r, i) => {
+          if (r.ok) added += 1;
+          else { failed.push(pending[i]); roundCauses.push(r.error); }
+        });
+        pending = failed;
+        causes = roundCauses;
+      }
+      if (pending.length) {
+        const e = new Error('批量加入错题部分失败：' + pending.length + ' / ' + entries.length +
+          ' 条未写入（已成功 ' + added + ' 条；重试不会重复计数）');
+        e.code = 'PARTIAL_BATCH';
+        e.added = added;
+        e.failed = pending.map((x) => x.key);
+        e.causes = causes;
+        try { e.list = await progress.wrongList(bankId); } catch (_) { e.list = null; }
+        throw e;
+      }
       return progress.wrongList(bankId);
     },
     async wrongRemove(bankId, questionKey) {

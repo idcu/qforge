@@ -49,6 +49,8 @@
     'meta:migrationLock',
     'meta:migrationBackup',
     'meta:migrationPending',
+    /* 清理门禁阻断记录（Q-H02）：设备级诊断状态，不参与业务键判定、不进备份 */
+    'meta:lsCleanupBlocked',
     PROBE_KEY,
     QUOTA_CACHE_KEY
   ];
@@ -56,6 +58,7 @@
      也不参与「恢复 replace 时删除旧键」——否则会把新设备的后端选择一起删掉。 */
   const BACKUP_EXCLUDED_KEYS = [
     BACKEND_KEY, PROGRESS_KEY, 'meta:lsMigratedAt', 'meta:lsCleanupAt', 'meta:lsBackupState',
+    'meta:lsCleanupBlocked',
     PROBE_KEY, QUOTA_CACHE_KEY, 'meta:migrationPending'
   ];
   /* 探测失败时回退的保守预算（= 名义 5MiB − 32KiB），来源标记为 conservative-constant */
@@ -85,12 +88,31 @@
   function hasLS() { return !!global.localStorage; }
   function fullKey(key) { return PREFIX + ':' + key; }
 
+  /**
+   * Q-L05：LocalStorage 原文解析失败的可诊断信号。
+   * 引导键读取、回落整库读、`idbGetMany` 的引导键三条路径都走 `lsGet`；以前这里静默吞掉
+   * 解析异常并返回默认值，上层看到的是「没有数据」而不是「原文损坏」。返回值语义不变，
+   * 只把损坏事实交给 `Store.onParseError` 钩子（由 `Storage.initStore` 注册到读失败通道，
+   * 这样 store 层不必反向引用 utils 层，运行期环不再形成）。
+   */
+  function reportLsParseError(key, raw, cause) {
+    const hook = typeof Store.onParseError === 'function' ? Store.onParseError : null;
+    if (hook) {
+      try { hook(key, String(raw).length, cause); return; } catch (_) { /* 钩子异常不改变返回值语义 */ }
+    }
+    console.warn('[Store] 本地数据无法解析：key=' + key, cause);
+  }
   function lsGet(key, def) {
     if (!hasLS()) return def;
+    let raw = null;
     try {
-      const raw = global.localStorage.getItem(fullKey(key));
+      raw = global.localStorage.getItem(fullKey(key));
       return raw === null ? def : JSON.parse(raw);
-    } catch (_) { return def; }
+    } catch (e) {
+      if (raw !== null && raw !== undefined) reportLsParseError(key, raw, e);
+      else console.warn('[Store] LocalStorage 读取失败：key=' + key, e);
+      return def;
+    }
   }
   function lsSet(key, value) {
     if (!hasLS()) return false;
@@ -446,6 +468,34 @@
       h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
     }
     return keys.length + ':' + chars + ':' + ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  /**
+   * 值链（Q-H02）：按迁移顺序把「键 + 原始值串」混进 FNV-1a，累积成 32 位链值。
+   * 键集指纹只覆盖键名 —— 中断期间某个**已迁键的值被改写**时指纹不变，续传会跳过前缀，
+   * 旧值留在 IDB，而随后 init 清理又删掉 LS 里唯一的新值。值链就是这条路径的判据。
+   */
+  const CHAIN_SEED = 0x811c9dc5;
+  function chainMix(h, text) {
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    h ^= 0x1e; // 条目分隔符
+    return (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+  }
+  const chainHex = (h) => ('00000000' + h.toString(16)).slice(-8);
+  function rawTextOf(src, k) {
+    const raw = typeof src.raw === 'function' ? src.raw(k) : null;
+    if (typeof raw === 'string') return raw;
+    const v = src.get(k);
+    return v === undefined ? '\u0000undefined' : (JSON.stringify(v) || '\u0000null');
+  }
+  /** 已迁前缀（keys[0..upto)）的值链：续传前重算，与断点里记的链值比对 */
+  function prefixChain(src, keys, upto) {
+    let h = CHAIN_SEED;
+    for (let i = 0; i < upto; i++) h = chainMix(h, rawTextOf(src, keys[i]));
+    return chainHex(h);
   }
 
   /**
@@ -846,8 +896,10 @@
           };
           req.onerror = () => { /* 事务 onerror/onabort 统一 reject */ };
         });
-        if (wantClear) lsKeys().forEach((k) => { if (!isBootstrap(k)) lsDel(k); });
       }).then(() => {
+        // Q-L06：LocalStorage 业务键的清理必须在事务**提交之后**做。
+        // 放进事务函数里时它不随事务回滚——IDB 里数据还在，LS 里的旧副本却已经被删掉。
+        if (wantClear) lsKeys().forEach((k) => { if (!isBootstrap(k)) lsDel(k); });
         if (typeof Store.onWrite === 'function' && bodyOps.length) {
           try { Store.onWrite(bodyOps.map((o) => o.key)); } catch (_) { /* 通知失败不影响写入结果 */ }
         }
@@ -1043,16 +1095,33 @@
         // H3 自动清理：上次迁移已完成且逐键校验通过（lsBackupState='retained'）→ 本次启动
         // 视为「首次启动校验通过」，回收旧 LocalStorage 双份占用。清理失败不影响 IDB 可用性。
         let cleanup = null;
-        if (lsGet('meta:lsBackupState', null) === 'retained') {
+        const lsBackup = lsGet('meta:lsBackupState', null);
+        if (lsBackup === 'retained') {
           try {
-            cleanup = Store.cleanupLegacyLS();
-            // 清理会同步改写 lsBackupState 等引导标记；records 是清理前读的，
-            // 必须按最新 LocalStorage 覆写，否则水合进 Storage 缓存后仍是旧状态。
-            BOOTSTRAP_KEYS.forEach((k) => {
-              const v = lsGet(k, undefined);
-              if (v === undefined) records.delete(k);
-              else records.set(k, v);
-            });
+            // 清理前置门禁（Q-H02）：先证明 IDB 侧确实有 LS 里**每一个**业务键。
+            // 只校验存在性、不比对值——迁移后用户继续使用，值本来就会变；
+            // 真正危险的是 IDB 丢了键（清理/损坏/被回收），此时删 LS 等于删掉唯一副本。
+            const gate = await Store.verifyLSInIdb();
+            if (gate.missing > 0) {
+              lsSet('meta:lsBackupState', 'retained-blocked');
+              lsSet('meta:lsCleanupBlocked', {
+                at: new Date().toISOString(), checked: gate.checked,
+                missing: gate.missing, samples: gate.samples
+              });
+              cleanup = {
+                removed: 0, bytes: 0, ms: 0, blocked: true,
+                checked: gate.checked, missing: gate.missing, samples: gate.samples
+              };
+            } else {
+              cleanup = Store.cleanupLegacyLS();
+              // 清理会同步改写 lsBackupState 等引导标记；records 是清理前读的，
+              // 必须按最新 LocalStorage 覆写，否则水合进 Storage 缓存后仍是旧状态。
+              BOOTSTRAP_KEYS.forEach((k) => {
+                const v = lsGet(k, undefined);
+                if (v === undefined) records.delete(k);
+                else records.set(k, v);
+              });
+            }
           } catch (e) {
             cleanup = { removed: 0, bytes: 0, ms: 0, error: (e && e.message) || String(e) };
           }
@@ -1278,7 +1347,10 @@
       segs.forEach((s) => {
         const arr = Array.isArray(s.value) ? s.value : [];
         for (let i = arr.length - 1; i >= 0 && out.length < n; i--) {
-          if (!bank || arr[i].b === bank) out.push(arr[i]);
+          // Q-L07：无 `b` 的是启用多题库之前的旧日志，`RevlogStore.list()` 与级联删除
+          // （removeBank 只删 `b === bankId`）都把它们当「未归属」保留；这里以前按
+          // `b === bank` 严格过滤，等于把旧日志从尾视图里静默丢掉。
+          if (!bank || arr[i].b === bank || arr[i].b == null) out.push(arr[i]);
         }
       });
       return out;
@@ -1439,9 +1511,14 @@
       // 续传按 done 跳过前缀 → 新键永远不被迁移，随后 init 清理 LS 副本就真丢了。
       const keyFp = keySetFingerprint(allKeys);
       const prev = readProgress();
-      const resumable = !!(prev && prev.phase === 'v5-to-v6' && prev.total === total && prev.keyFp === keyFp
-        && typeof prev.done === 'number' && prev.done > 0 && prev.done <= total);
-      const startAt = resumable ? prev.done : 0;
+      // 键集指纹回答「待迁键集合是否同一批」；值链回答「已迁前缀的内容是否同一份」。
+      // 两者都成立才复用断点：只比键名会漏掉「值被改写」，跳过前缀就把旧值留在 IDB（Q-H02）。
+      const prevDone = (prev && prev.phase === 'v5-to-v6' && prev.total === total && prev.keyFp === keyFp
+        && typeof prev.done === 'number' && prev.done > 0 && prev.done <= total) ? prev.done : 0;
+      const resumable = prevDone > 0 && typeof prev.doneChain === 'string'
+        && prefixChain(src, allKeys, prevDone) === prev.doneChain;
+      const startAt = resumable ? prevDone : 0;
+      let chain = resumable ? (parseInt(prev.doneChain, 16) >>> 0) : CHAIN_SEED;
       let shardsDone = resumable ? Math.min(Number(prev.shardsDone) || 0, shardsTotal) : 0;
 
       const emit = (done, cursor) => {
@@ -1449,6 +1526,8 @@
           phase: 'v5-to-v6', done: done, total: total, cursor: cursor,
           shardsDone: shardsDone, shardsTotal: shardsTotal,
           keyFp: keyFp,
+          // 已迁前缀的值链：续传前重算比对，值变了就全量重迁（见 prefixChain）
+          doneChain: chainHex(chain),
           percent: total ? Math.floor((done / total) * 100) : 100,
           at: new Date().toISOString()
         };
@@ -1475,6 +1554,8 @@
           const raw = typeof src.raw === 'function' ? src.raw(k) : null;
           const len = typeof raw === 'string' ? raw.length : (JSON.stringify(v) || '').length;
           bytes += (len + k.length + 2) * 2;
+          chain = chainMix(chain, typeof raw === 'string' ? raw
+            : (v === undefined ? '\u0000undefined' : (JSON.stringify(v) || '\u0000null')));
           return { op: 'set', key: k, value: v };
         });
         await idbBackend.batch(ops);
@@ -1514,10 +1595,73 @@
       };
     },
 
+    /**
+     * 清理前覆盖校验（Q-H02）：LS 每个业务键的数据都必须在 IDB 侧还在。
+     * - 普通键与 per-hash 状态键：同键名存在且非 undefined（不比值——迁移后正常使用会让值不同）；
+     * - v4 聚合键（`user:review:<bank>`、`user:revlog`）：迁移**原样**拷进 IDB，按同键名判；
+     *   但它们不能被 readLogicalMany 处理（它会把 `user:review:<bank>` 误判成状态键），
+     *   所以单独走物理键直读。
+     * @returns {Promise<{checked:number, missing:number, samples:string[]}>}
+     */
+    async verifyLSInIdb() {
+      const src = Store.lsSource();
+      const keys = src.keys().filter((k) => !isBootstrap(k));
+      const missing = [];
+      const plain = [];
+      keys.forEach((k) => {
+        const kind = tagOf(k).kind;
+        if (kind !== 'reviewLegacy' && kind !== 'revlogLegacy') plain.push(k);
+      });
+
+      const CHUNK = 128;
+      for (let i = 0; i < plain.length; i += CHUNK) {
+        const part = plain.slice(i, i + CHUNK);
+        const got = await Store.readLogicalMany(part);
+        for (let j = 0; j < part.length; j++) {
+          if (got[part[j]] === undefined) missing.push(part[j]);
+        }
+      }
+
+      // v4 聚合键：迁移有两条形态——原样拷贝（同键名直读命中）或就地展开
+      // （`user:review:<bank>` → reviewChunk、`user:revlog` → 熟日志段）。两种都算「数据还在」：
+      // 前者按同键名判，后者按「块里的状态条数 ≥ 聚合条数」/「日志段或元数据存在」判。
+      const legacyAgg = keys.filter((k) => {
+        const kind = tagOf(k).kind;
+        return kind === 'reviewLegacy' || kind === 'revlogLegacy';
+      });
+      if (legacyAgg.length) {
+        const direct = await idbGetMany(legacyAgg);
+        for (const k of legacyAgg) {
+          if (direct[k] !== undefined) continue;
+          if (tagOf(k).kind === 'reviewLegacy') {
+            const bank = k.slice('user:review:'.length);
+            const want = Object.keys(src.get(k) || {}).length;
+            if (!want) continue;
+            const recs = await Store.readBank(bank);
+            let stored = 0;
+            recs.forEach((v, key) => {
+              if (key.indexOf('user:reviewChunk:') === 0) stored += Object.keys(v || {}).length;
+            });
+            if (stored < want) missing.push(k + '（IDB 只有 ' + stored + '/' + want + ' 条复习状态）');
+          } else {
+            const got = await Store.readLogicalMany(['user:revlog:0', 'user:revlog:1', QB.KEYS.revlogMeta]);
+            if (got['user:revlog:0'] === undefined && got['user:revlog:1'] === undefined
+              && got[QB.KEYS.revlogMeta] === undefined) {
+              missing.push(k + '（IDB 无 revlog 段/元数据）');
+            }
+          }
+        }
+      }
+
+      return { checked: keys.length, missing: missing.length, samples: missing.slice(0, 5) };
+    },
+
     /** 逐键比对「保留的 LS 旧数据」与当前 IDB（诊断/回滚前使用；分块控制内存） */
     async verifyAgainstLS() {
       const src = Store.lsSource();
-      const keys = src.keys().filter((k) => !isBootstrap(k));
+      // Q-M06：IDB 跨标签信标只存在于 LocalStorage（运行时协调信号，不进 IDB），
+      // 不属于业务数据，逐键比对必须排除，否则会被误报成「LS 有而 IDB 无」。
+      const keys = src.keys().filter((k) => !isBootstrap(k) && k !== 'user:idbWriteBeacon');
       const mismatched = [];
       let same = 0;
       const CHUNK = 32;

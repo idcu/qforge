@@ -302,6 +302,44 @@ section('C1 keys 精准失效（IDB）：tombstone / 物理块 / 跨标签 value
   }
 }
 
+section('Q-H01 跨标签合并不丢写队列：合并值回写 _ops、落盘为合并值、_pending 正常出队');
+{
+  const idb = createMemoryIDB();
+  const h = await createHarness(path.resolve(__dirname, '..'), { indexedDB: idb });
+  const Q2 = h.QB;
+  const S = Q2.Storage;
+  await S.initStore();
+  await Q2.Store.migrateToIdb(Q2.Store.lsSource());
+  // 测试用合并策略（并集）：与真实错题/复习合并同形状
+  const unreg = S.registerMerge((k) => k === 'qh01-list', (local, incoming) => {
+    const out = Array.isArray(local) ? local.slice() : [];
+    (Array.isArray(incoming) ? incoming : []).forEach((x) => { if (out.indexOf(x) < 0) out.push(x); });
+    return out;
+  });
+  try {
+    S.adoptStore({ mode: 'idb', records: new Map([['qh01-list', ['a']]]) });
+    // 本标签写入停在待写队列（尚未 flush）：磁盘此刻仍是对端值
+    S._cache.set('qh01-list', ['a', 'b']);
+    S._pending.set('qh01-list', ['a', 'b']);
+    S._ops.set('qh01-list', { op: 'set', key: 'qh01-list', value: ['a', 'b'] });
+    // 对端在此之前已落盘 ['a','c'] 并广播
+    await Q2.Store.batch([{ op: 'set', key: 'qh01-list', value: ['a', 'c'] }]);
+    await S._handleIdbExternal({ keys: ['qh01-list'] });
+    eq(S.get('qh01-list').join(','), 'a,b,c', '合并结果进入内存缓存');
+    const op = S._ops.get('qh01-list');
+    ok(op && op.value.join(',') === 'a,b,c', '合并值同步回写 _ops（flush 不再用本地旧值覆盖对端）');
+    await S.flush();
+    const disk = await Q2.Store.readLogicalMany(['qh01-list']);
+    eq(disk['qh01-list'].join(','), 'a,b,c', '落盘为合并值（对端新值不被旧值覆盖）');
+    ok(!S._pending.has('qh01-list'), '_pending 已出队（不因与 op.value 不等而永久滞留）');
+    ok(!S._ops.has('qh01-list'), '_ops 已清空（无重复待写）');
+  } finally {
+    unreg();
+    S.clearAll();
+    await S.flush();
+  }
+}
+
 section('Helpers.debounce().cancel（丢弃挂起调用）');
 {
   let calls = 0;
@@ -793,6 +831,40 @@ section('P1-01 评分日志 FIFO 损坏态：首段缺失不得让 first 无上�
   S.clearAll();
 }
 
+section('Q-M02 评分日志损坏重建：count 必须等于物理条数（不得只夹计数不裁分段）');
+{
+  S.clearAll();
+  const cap = QB.RevlogStore.MAX;
+  const per = QB.RevlogStore.SEG_SIZE;
+  const segs = Math.ceil(cap / per) + 2; // 物理条数超过上限
+  // 段 0 缺失（损坏信号），段 1..segs-1 各有 per 条 → 物理总数 > 上限
+  for (let i = 1; i < segs; i++) {
+    const seg = [];
+    for (let j = 0; j < per; j++) seg.push({ id: 'rl-' + i + '-' + j, t: i * per + j, h: 'h' + (j % 5), r: 3 });
+    S.setSync(QB.KEYS.revlogSeg(i), seg);
+  }
+  const total = (segs - 1) * per;
+  ok(total > cap, '构造前提：物理条数 ' + total + ' > 上限 ' + cap);
+  // 清单虚高且首段缺失 → 走「损坏重建」分支
+  S.setSync(QB.KEYS.revlogMeta, { v: 2, segSize: per, first: 0, last: segs - 1, count: total + 1 });
+
+  await QB.DB.revlog.append([{ t: 9e6, h: 'h-new', r: 3 }]);
+
+  const m = S.get(QB.KEYS.revlogMeta);
+  const list = QB.DB.revlog.list();
+  eq(m.count, cap, 'Q-M02-a 重建后计数被裁到 FIFO 上限');
+  eq(list.length, m.count, 'Q-M02-a list 条数与 count 一致（不再脱钩）');
+  ok(list.length === cap, 'Q-M02-a 物理条数同样裁到上限（' + list.length + '）');
+  eq(QB.RevlogStore.count(), m.count, 'Q-M02-a count() 与清单一致');
+  // 追加 1 条落在满段 101 之后的新段 102；裁剪 201 条 = 整段 1（200）+ 段 2 头 1 条
+  eq(m.first, 2, 'Q-M02-a first 指向裁剪后的首个非空段');
+  eq(m.last, segs, 'Q-M02-a last 指向本次追加的新尾段');
+  const head = S.get(QB.KEYS.revlogSeg(m.first), []);
+  ok(Array.isArray(head) && head.length <= per, 'Q-M02-a 首段按需裁掉头部若干条（' + (head.length) + '）');
+  eq(list[list.length - 1].h, 'h-new', 'Q-M02-a 本次追加的日志仍在尾部');
+  S.clearAll();
+}
+
 section('P1-13 多键落盘部分失败：已落盘键逐键出队、未落盘键保留（M-16）');
 {
   S.clearAll();
@@ -810,18 +882,92 @@ section('P1-13 多键落盘部分失败：已落盘键逐键出队、未落盘�
 
   ok(threw !== null, '部分失败仍然抛错（不假成功）');
   const partial = (threw && threw.storagePartial) || {};
-  eq((partial.committed || []).join(','), 'mp-1', '已落盘键在错误上可见（committed=[mp-1]）');
+  eq((partial.committed || []).join(','), 'mp-1', '已写入键在错误上可见（committed=[mp-1]）');
   eq(partial.failedKey, 'mp-2', '指认首个失败键');
-  eq((partial.remaining || []).slice().sort().join(','), 'mp-2,mp-3', '未落盘键列在 remaining');
-  eq(JSON.parse(ls.getItem('qb:mp-1')).v, 1, '磁盘上确实只有 mp-1');
+  eq((partial.remaining || []).slice().sort().join(','), 'mp-1,mp-2,mp-3', 'Q-L01 后 remaining 含本批全部键（回滚后重排）');
+  eq(ls.getItem('qb:mp-1'), null, 'Q-L01：已改写键被整批还原（磁盘不留半新半旧）');
   eq(ls.getItem('qb:mp-2'), null, 'mp-2 未落盘');
-  eq(S._pending.has('mp-1'), false, '已落盘的键出队（重试不重写已成功的键）');
+  eq(S._pending.has('mp-1'), true, 'Q-L01：回滚后已写入键放回待写队列（重试补写）');
   ok(S._pending.has('mp-2') && S._pending.has('mp-3'), '未落盘的键留在待写队列');
 
   S.forceSync();
   eq(JSON.parse(ls.getItem('qb:mp-2')).v, 2, '恢复后 mp-2 落盘');
   eq(JSON.parse(ls.getItem('qb:mp-3')).v, 3, '恢复后 mp-3 落盘');
   eq(S._pending.size, 0, '全部落盘后待写队列清空');
+  S.clearAll();
+}
+
+section('Q-L01 LS 多键写失败：补偿式回滚（旧原文还原 / 本批新键移除）');
+{
+  S.clearAll();
+  S.setSync('l01-old', { v: 'old' });
+  const oldRaw = ls.getItem('qb:l01-old');
+  const rawSet = ls.setItem.bind(ls);
+  ls.setItem = (k, v) => {
+    if (k === 'qb:l01-boom') { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; }
+    return rawSet(k, v);
+  };
+  S.set('l01-old', { v: 'new' });
+  S.set('l01-fresh', { v: 1 });
+  S.set('l01-boom', { v: 2 });
+  let threw = null;
+  try { S.forceSync(); } catch (e) { threw = e; }
+  ls.setItem = rawSet;
+
+  ok(threw !== null, 'Q-L01-a 失败仍然抛错（不假成功）');
+  const partial = (threw && threw.storagePartial) || {};
+  eq(partial.rolledBack, true, 'Q-L01-a 错误上标记 rolledBack=true');
+  eq(partial.rollbackUndone, 2, 'Q-L01-a 逆序还原 2 个已改写键');
+  eq(ls.getItem('qb:l01-old'), oldRaw, 'Q-L01-a 已改写键回滚成旧原文（不留半新半旧）');
+  eq(ls.getItem('qb:l01-fresh'), null, 'Q-L01-a 本批新键被移除（不留孤儿分片）');
+  ok(S._pending.has('l01-old') && S._pending.has('l01-fresh') && S._pending.has('l01-boom'),
+    'Q-L01-a 待写队列保留本批全部键');
+
+  S.forceSync();
+  eq(JSON.parse(ls.getItem('qb:l01-old')).v, 'new', 'Q-L01-b 恢复后旧键写回新值');
+  eq(JSON.parse(ls.getItem('qb:l01-fresh')).v, 1, 'Q-L01-b 恢复后新键补写成功');
+  eq(S._pending.size, 0, 'Q-L01-b 全部落盘后待写队列清空');
+  S.clearAll();
+}
+
+section('Q-L03 set(key, undefined)：按删键处理，不落盘字面量 "undefined"');
+{
+  S.clearAll();
+  const parseBefore = S.parseFailures;
+  S.set('l03-x', { v: 1 });
+  S.forceSync();
+  eq(JSON.parse(ls.getItem('qb:l03-x')).v, 1, 'Q-L03-a 前置：正常值已落盘');
+  S.set('l03-x', undefined);
+  S.forceSync();
+  eq(ls.getItem('qb:l03-x'), null, 'Q-L03-a undefined 落成删键（不写 "undefined"）');
+  S._cache.delete('l03-x');
+  S._pending.delete('l03-x');
+  eq(S.get('l03-x', 'def'), 'def', 'Q-L03-a 模拟重启重读：返回默认值（磁盘没留 "undefined"）');
+  ok(S.keys().indexOf('l03-x') < 0, 'Q-L03-a 键视图不再包含该键');
+  S.getFresh('l03-x', 'def');
+  eq(S.parseFailures, parseBefore, 'Q-L03-a 不产生解析失败计数（原文从未变成 "undefined"）');
+  S.clearAll();
+}
+
+section('Q-L04 只读 API 不落盘：配额满时 keys()/usageBytes() 不抛写错误');
+{
+  S.clearAll();
+  S.set('l04-disk', { v: 1 });
+  S.forceSync();              // 已落盘，供 usageBytes 有真实字节可算
+  S.set('l04-a', { v: 1 });   // 只进防抖队列，尚未落盘
+  const rawSet = ls.setItem.bind(ls);
+  ls.setItem = () => { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; };
+  let keys = null;
+  let usage = null;
+  let threw = null;
+  try { keys = S.keys(); usage = S.usageBytes(); } catch (e) { threw = e; }
+  ls.setItem = rawSet;
+
+  eq(threw, null, 'Q-L04-a 配额满时 keys()/usageBytes() 不抛写错误（只读）');
+  ok(keys && keys.indexOf('l04-a') >= 0, 'Q-L04-a 未落盘键仍在键视图里（视图不依赖刷盘）');
+  ok(usage > 0, 'Q-L04-a usageBytes 仍可算出用量');
+  eq(S._pending.has('l04-a'), true, 'Q-L04-a 待写没有被强行落盘');
+  S._cancelSchedule();
   S.clearAll();
 }
 
@@ -905,6 +1051,54 @@ section('L-26 历史记录跨标签并发写：写前重读，后写不覆盖先
   eq(disk2.length, 3, '更新不覆盖另一标签同时写入的记录');
   eq(disk2.find((h) => h.id === ra.id).score, 85, '更新后的分数已落盘');
   A.QB.Storage.clearAll(); B.QB.Storage.clearAll();
+}
+
+section('Q-M19：全局只读门禁（写拒绝、读不变）');
+{
+  const attempt = async (fn) => { try { return { ok: true, value: await fn() }; } catch (e) { return { ok: false, error: e }; } };
+  S.clearReadOnly();
+  S.setSync('ro:probe', { a: 1 });
+  await S.flush();
+
+  const prevSchema = S.get(QB.KEYS.metaSchema, undefined);
+  S.setSync(QB.KEYS.metaSchema, 8);
+  await S.flush();
+
+  const info = S.setReadOnly({ code: 'SCHEMA_TOO_NEW', message: '数据由更新版本创建' });
+  eq(info && info.code, 'SCHEMA_TOO_NEW', 'setReadOnly 记录守卫原因');
+  eq(S.readOnly() && S.readOnly().code, 'SCHEMA_TOO_NEW', 'readOnly() 可观测');
+
+  const w1 = await attempt(() => S.set('ro:probe', { a: 2 }));
+  eq(w1.ok, false, '只读时 set 被拒绝');
+  eq(w1.error && w1.error.code, 'READ_ONLY', 'set 抛 READ_ONLY');
+  const w2 = await attempt(() => S.setSync('ro:probe', { a: 3 }));
+  eq(w2.error && w2.error.code, 'READ_ONLY', 'setSync 被拒绝');
+  const w3 = await attempt(() => S.remove('ro:probe'));
+  eq(w3.error && w3.error.code, 'READ_ONLY', 'remove 被拒绝');
+  const w4 = await attempt(() => S.setSync(QB.KEYS.metaSchema, 7));
+  eq(w4.error && w4.error.code, 'READ_ONLY', '引导键（schema 戳）也被拒绝');
+  eq(S.get(QB.KEYS.metaSchema), 8, '版本戳保持 8 未被回写');
+  eq(S.get('ro:probe').a, 1, '内存值未被改写');
+  eq(JSON.parse(ls.getItem('qb:ro:probe')).a, 1, '磁盘值未被改写');
+
+  // 防抖待写在门禁后不得偷偷落盘
+  S.clearReadOnly();
+  S.set('ro:pending', { p: 1 });
+  S.setReadOnly({ code: 'SCHEMA_INVALID', message: '版本戳不可识别' });
+  const w5 = await attempt(() => S.flush());
+  eq(w5.ok, false, '只读时 flush 拒绝待写批次');
+  eq(w5.error && w5.error.code, 'READ_ONLY', 'flush 抛 READ_ONLY');
+  await new Promise((r) => setTimeout(r, 250)); // 让防抖定时器有机会触发
+  eq(ls.getItem('qb:ro:pending'), null, '门禁后防抖定时器未落盘');
+
+  S.clearReadOnly();
+  await S.flush();
+  eq(JSON.parse(ls.getItem('qb:ro:pending')).p, 1, '解除门禁后待写正常落盘');
+  S.remove('ro:probe');
+  S.remove('ro:pending');
+  if (prevSchema === undefined) S.remove(QB.KEYS.metaSchema);
+  else S.setSync(QB.KEYS.metaSchema, prevSchema);
+  await S.flush();
 }
 
 console.log('\n================ 汇总 ================');

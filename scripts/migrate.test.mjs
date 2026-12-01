@@ -33,6 +33,20 @@ function snap() {
 const DAY = 24 * 3600 * 1000;
 const T0 = new Date(2026, 9, 13, 0, 0, 0).getTime();
 
+section('Q-L09 deepEqual：Date/RegExp 不再被当成空对象相等');
+{
+  const D = QB.deepEqual;
+  ok(D({ a: 1 }, { a: 1 }), 'Q-L09-a 普通对象仍按结构相等');
+  ok(!D(new Date(1), new Date(2)), 'Q-L09-a 不同时刻的 Date 判不等（旧实现当空对象→相等）');
+  ok(D(new Date(5), new Date(5)), 'Q-L09-a 同一时刻的 Date 判相等');
+  ok(!D(/a/g, /a/i), 'Q-L09-a 不同标志的 RegExp 判不等');
+  ok(D(/a/g, /a/g), 'Q-L09-a 同字面量 RegExp 判相等');
+  ok(!D(new Date(1), {}), 'Q-L09-a Date 与普通空对象判不等');
+  ok(!D(new Map([['a', 1]]), new Map([['a', 1]])), 'Q-L09-a Map 等非普通对象不静默判相等');
+  ok(D({ d: new Date(7) }, { d: new Date(7) }), 'Q-L09-a 嵌套 Date 按值比较');
+  ok(!D({ d: new Date(7) }, { d: new Date(8) }), 'Q-L09-a 嵌套 Date 不等可被发现');
+}
+
 /** v1 历史 hash 算法（裸 8 位 hex：题型+规范题干），用于构造旧存量 */
 function v1hash(q) {
   const stem = QB.normalizeAnswer(q.question || '', { stripPunctuation: true });
@@ -355,6 +369,46 @@ section('断点重入：映射已落盘、题目未改写、版本戳未更新')
   ok(!QB.Storage.keys().includes(QB.KEYS.metaHashMap(bank.id)), '断点映射已清理');
   const stateKeys = QB.Storage.keys().filter((k) => k.indexOf(QB.KEYS.reviewState(bank.id, 'x').slice(0, -1)) === 0);
   eq(stateKeys.length, 2, '物理状态键恰好 2 个（无新旧双份）');
+}
+
+section('Q-H04 v1→v2 断点重入：分片已升级、版本未提交时靠落盘映射补全用户数据');
+{
+  QB.Storage.clearAll();
+  const bank = await QB.DB.banks.create({ name: 'v1断点库' });
+  const a = q1();
+  const b = q2();
+  const h1old = v1hash(a);
+  const h2old = v1hash(b);
+  const n1hash = QB.makeContentHash(a);
+  const n2hash = QB.makeContentHash(b);
+  // 上次中断残留：分片已是 v3（旧 hash 已从题目上消失）、映射已落盘、schema 仍为 1
+  QB.QuestionShards.writeAll(bank.id, [
+    Object.assign({ bankId: bank.id, contentHash: n1hash, category: '' }, a),
+    Object.assign({ bankId: bank.id, contentHash: n2hash, category: '' }, b)
+  ]);
+  QB.Storage.set(QB.KEYS.metaHashMap(bank.id), { [h1old]: n1hash, [h2old]: n2hash });
+  QB.Storage.set(QB.KEYS.review(bank.id), {
+    [h1old]: { algo: 'fsrs', stability: 2.2, reps: 1, last: T0, due: T0 },
+    [h2old]: { algo: 'fsrs', stability: 3.3, reps: 2, last: T0 - DAY, due: T0 }
+  });
+  QB.Storage.set(QB.KEYS.wrong(bank.id), [{ questionKey: h1old, wrongCount: 2, lastAt: T0 }]);
+  QB.Storage.set(QB.KEYS.favorite(bank.id), [{ questionKey: h2old, addedAt: T0 - DAY }]);
+  QB.Storage.set(QB.KEYS.metaSchema, 1);
+
+  // 直接跑 v1→v2 单阶段：隔离「断点映射恢复」本身（不依赖后续 v4→v5 的映射兜底）
+  const r = await QB.MigrationLegacy.migrateV1ToV2();
+  eq(r.questions, 0, '已升级分片不重复计数（旧实现此时内存映射为空）');
+  const reviews = QB.Storage.get(QB.KEYS.review(bank.id), {});
+  eq((reviews[n1hash] || {}).stability, 2.2, '复习状态按落盘映射迁到新 hash（不再脱钩）');
+  eq((reviews[n2hash] || {}).stability, 3.3, '第二条复习状态同样跟随');
+  ok(!reviews[h1old] && !reviews[h2old], '旧 hash 下的复习状态已清空（无新旧双份）');
+  const wrong = QB.Storage.get(QB.KEYS.wrong(bank.id), []);
+  eq(wrong.length, 1, '错题记录仍在（未被孤儿化）');
+  eq(wrong[0].questionKey, n1hash, '错题键已替换为新 hash');
+  const fav = QB.Storage.get(QB.KEYS.favorite(bank.id), []);
+  eq(fav.length, 1, '收藏记录仍在');
+  eq(fav[0].questionKey, n2hash, '收藏键已替换为新 hash');
+  ok(!QB.Storage.keys().includes(QB.KEYS.metaHashMap(bank.id)), '完成后断点映射已清理');
 }
 
 section('多标签并发：共享磁盘，只迁移一次且无覆盖');
@@ -1251,6 +1305,57 @@ section('L-21 快照取不到值的键：回滚保留当前值（不 remove）')
   ok(!!rerr && rerr.failed.indexOf('rl:lost') >= 0, '失败清单包含读不到的键');
   eq(Hs.window.localStorage.getItem('qb:rl:lost'), '{broken', '读不到的键未被删除（原文仍在）');
   eq(Hs.QB.Storage.get('rl:other').v, 'old', '可读键仍正常回滚到快照值');
+}
+
+section('Q-M19：schema 过高 / 非数字的版本守卫');
+{
+  const attempt = async (fn) => { try { return { ok: true, value: await fn() }; } catch (e) { return { ok: false, error: e }; } };
+  const setVersion = (v) => {
+    if (v === undefined) QB.Storage.remove(QB.KEYS.metaSchema);
+    else QB.Storage.setSync(QB.KEYS.metaSchema, v);
+    QB.Storage.forceSync();
+  };
+
+  // a：v8（未来版本）→ SCHEMA_TOO_NEW，版本戳与业务数据一个字节都不改
+  setVersion(8);
+  const before8 = snap();
+  const a = await attempt(() => QB.Migration.run());
+  eq(a.ok, false, 'M19-a schema=8 时 run 拒绝');
+  eq(a.error && a.error.code, 'SCHEMA_TOO_NEW', 'M19-a 错误码 SCHEMA_TOO_NEW');
+  eq(a.error && a.error.fromVersion, 8, 'M19-a 报出数据版本 8');
+  eq(QB.Storage.get(QB.KEYS.metaSchema), 8, 'M19-a 版本戳未被改写成 7');
+  eq(snap(), before8, 'M19-a 业务数据未被改动');
+
+  // b：非数字 → SCHEMA_INVALID（旧实现会当 0 跑全链迁移）
+  setVersion('abc');
+  const beforeBad = snap();
+  const b = await attempt(() => QB.Migration.run());
+  eq(b.ok, false, 'M19-b 非数字版本戳拒绝迁移');
+  eq(b.error && b.error.code, 'SCHEMA_INVALID', 'M19-b 错误码 SCHEMA_INVALID');
+  eq(QB.Storage.get(QB.KEYS.metaSchema), 'abc', 'M19-b 版本戳保持原值');
+  eq(snap(), beforeBad, 'M19-b 未触发全链迁移');
+
+  // c：数字串 '7' 视为合法，走快速路径
+  setVersion('7');
+  eq(QB.Migration.currentVersion(), 7, 'M19-c 数字串 7 被接受');
+  const c = await QB.Migration.run();
+  eq(c.fromVersion, 7, 'M19-c 快速路径 fromVersion=7');
+  eq(c.version, 7, 'M19-c 快速路径 version=7');
+
+  // d：缺失 → 0（新装语义不变）
+  setVersion(undefined);
+  eq(QB.Migration.currentVersion(), 0, 'M19-d 无版本戳视为 0');
+
+  // e：负数 / 小数 → 不可识别
+  setVersion(-1);
+  const e1 = await attempt(() => QB.Migration.currentVersion());
+  eq(e1.error && e1.error.code, 'SCHEMA_INVALID', 'M19-e 负数不可识别');
+  setVersion(7.5);
+  const e2 = await attempt(() => QB.Migration.currentVersion());
+  eq(e2.error && e2.error.code, 'SCHEMA_INVALID', 'M19-e 小数不可识别');
+
+  // 收尾：恢复最新版本，避免影响重复运行
+  setVersion(7);
 }
 
 console.log('\n================ 汇总 ================');

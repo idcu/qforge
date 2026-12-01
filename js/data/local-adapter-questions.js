@@ -481,7 +481,9 @@
       // merge 只写尾分片 → 核对清单总数与尾分片实际长度即可（避免 O(全库) 读取）。
       const verify = async () => {
         if (overwrite) {
-          const actual = QuestionShards.readAll(bankId).length;
+          // Q-H07：必须读盘。writeAll 刚更新过缓存，readAll（缓存视图）在这条路径上恒等于 total，
+          // 等于没校验；readAllFresh 逐片读回，才可能发现「写入静默丢片」。
+          const actual = (await QuestionShards.readAllFresh(bankId)).length;
           if (actual !== total) throw new Error('导入落盘校验失败：期望 ' + total + ' 题，回读 ' + actual + ' 题');
           return;
         }
@@ -533,49 +535,139 @@
       return { inserted, duplicates, skipped, total };
     },
 
+    /**
+     * 批量删除（Q-M05）：落盘前不返回。
+     * 旧实现改完缓存就返回 `removed`，既不 flush 也不回读——写盘失败时 UI 显示成功、
+     * 盘上半删。现流程：真读盘取基线 → 同一微任务写入 → `flush` → 逐分片/清单/整表回读，
+     * 任一处不符即回滚到基线并抛错（宁可不删，不半删）。
+     */
     async removeMany(ids) {
       Qi.invalidate(); // C018：批量删除会改变多个分片的位置，先整体失效
       await ensureIndexBanksHydrated(); // 外壳水合：逐分片改写/compact 需要全量题目视图
       const idSet = new Set(ids || []);
+      if (!idSet.size) return { removed: 0 };
       const bankList = await banks.list();
+      const touched = [];
       let removed = 0;
-      bankList.forEach((b) => {
-        const meta = QuestionShards.metaOf(b.id);
-        if (!meta) {
-          const list = QuestionShards.legacyOf(b.id);
-          const kept = list.filter((q) => {
-            if (idSet.has(q.id)) { removed++; return false; }
-            return true;
+      const verifyError = (bankId, msg) => {
+        const e = new Error('批量删除落盘校验失败：' + bankId + ' ' + msg);
+        e.code = 'REMOVE_MANY_VERIFY';
+        return e;
+      };
+      try {
+        for (const b of bankList) {
+          const meta = await QuestionShards.metaOfFresh(b.id);
+          if (!meta) {
+            // 旧单 blob：真读盘为基线，失败可整表回滚
+            const before = await QuestionShards.readAllFresh(b.id);
+            const kept = before.filter((q) => !(q && idSet.has(q.id)));
+            if (kept.length === before.length) continue;
+            QuestionShards.writeAll(b.id, kept);
+            touched.push({ kind: 'legacy', bankId: b.id, before: before, expectedIds: kept.map((q) => q && q.id) });
+            removed += before.length - kept.length;
+            continue;
+          }
+          // 先用缓存定位候选分片（与旧实现同成本），再只对候选分片真读盘取基线
+          const candidates = new Map();
+          idSet.forEach((id) => {
+            const found = QuestionShards.locate(b.id, id);
+            if (!found || found.legacy) return;
+            if (!candidates.has(found.idx)) candidates.set(found.idx, new Set());
+            candidates.get(found.idx).add(id);
           });
-          if (kept.length !== list.length) QuestionShards.writeAll(b.id, kept);
-          return;
-        }
-        const sizes = [];
-        let count = 0;
-        let emptied = false;
-        for (let i = 0; i < meta.sizes.length; i++) {
-          const shard = QuestionShards.shardOf(b.id, i);
-          const kept = shard.filter((q) => {
-            if (idSet.has(q.id)) { removed++; return false; }
-            return true;
+          if (!candidates.size) continue;
+          const beforeMeta = meta;
+          const beforeShards = new Map();
+          const writes = [];
+          let emptied = false;
+          let removedInBank = 0;
+          for (const [idx, delSet] of candidates) {
+            const shard = await QuestionShards.shardOfFresh(b.id, idx);
+            const kept = shard.filter((q) => !(q && delSet.has(q.id)));
+            if (kept.length === shard.length) continue;
+            beforeShards.set(idx, shard.slice());
+            removedInBank += shard.length - kept.length;
+            writes.push({ idx: idx, kept: kept });
+            if (!kept.length) emptied = true;
+          }
+          if (!writes.length) continue;
+          // 有空分片 → 需要 compact 重编号：先取整表权威快照（写前），回滚与重写都以它为准
+          const beforeAll = emptied ? await QuestionShards.readAllFresh(b.id) : null;
+          const nextSizes = (meta.sizes || []).slice();
+          writes.forEach((w) => {
+            if (!w.kept.length) QuestionShards.removeShard(b.id, w.idx);
+            else { QuestionShards.setShard(b.id, w.idx, w.kept); nextSizes[w.idx] = w.kept.length; }
           });
-          if (kept.length === shard.length) { sizes.push(shard.length); count += shard.length; continue; }
-          if (!kept.length) { QuestionShards.removeShard(b.id, i); emptied = true; continue; }
-          QuestionShards.setShard(b.id, i, kept);
-          sizes.push(kept.length);
-          count += kept.length;
+          if (emptied) {
+            QuestionShards.writeAll(b.id, beforeAll.filter((q) => !(q && idSet.has(q.id))));
+          } else {
+            QuestionShards.setMeta(b.id, {
+              v: meta.v, shardSize: meta.shardSize,
+              count: meta.count - removedInBank, sizes: nextSizes
+            });
+          }
+          touched.push({
+            kind: 'shards', bankId: b.id, beforeMeta: beforeMeta, beforeShards: beforeShards,
+            beforeAll: beforeAll, emptied: emptied, removedInBank: removedInBank
+          });
+          removed += removedInBank;
         }
-        if (emptied) {
-          // 有分片被清空 → 统一重编号（唯一实现在 compact），避免余下分片索引错位
-          QuestionShards.compact(b.id);
-        } else {
-          meta.sizes = sizes;
-          meta.count = count;
-          QuestionShards.setMeta(b.id, meta);
+        if (!removed) return { removed: 0 };
+        await Storage.flush();
+        // 落盘回读：legacy 比整表 id 序列；分片比被改分片的 id 序列 + 清单 count；
+        // compact 比整表（重编号后位置全变，只能整表验证）。
+        for (const t of touched) {
+          if (t.kind === 'legacy') {
+            const back = (await QuestionShards.readAllFresh(t.bankId)).map((q) => q && q.id);
+            if (back.length !== t.expectedIds.length || t.expectedIds.some((x, i) => back[i] !== x)) {
+              throw verifyError(t.bankId, 'legacy 整表回读与预期不一致');
+            }
+            continue;
+          }
+          if (t.emptied) {
+            const all = await QuestionShards.readAllFresh(t.bankId);
+            const metaBack = await QuestionShards.metaOfFresh(t.bankId);
+            // 整库删空时 writeAll([]) 会连清单一起清掉，metaBack=null 等价于 count=0
+            const expectedCount = metaBack ? metaBack.count : 0;
+            if (all.some((q) => q && idSet.has(q.id)) || expectedCount !== all.length) {
+              throw verifyError(t.bankId, 'compact 后回读仍含待删题或清单计数不一致');
+            }
+            continue;
+          }
+          for (const [idx, beforeShard] of t.beforeShards) {
+            const expected = beforeShard.filter((q) => !(q && idSet.has(q.id))).map((q) => q && q.id);
+            const got = (await QuestionShards.shardOfFresh(t.bankId, idx)).map((q) => q && q.id);
+            if (got.length !== expected.length || expected.some((x, i) => got[i] !== x)) {
+              throw verifyError(t.bankId, '分片 ' + idx + ' 回读与预期不一致');
+            }
+          }
+          const metaBack = await QuestionShards.metaOfFresh(t.bankId);
+          if (!metaBack || metaBack.count !== t.beforeMeta.count - t.removedInBank) {
+            throw verifyError(t.bankId, '清单 count 回读与预期不一致');
+          }
         }
-      });
-      if (removed) Core.bumpRev();
-      return { removed };
+        Core.bumpRev();
+        return { removed: removed };
+      } catch (e) {
+        // 回滚到删除前基线：legacy/compact 整表写回，普通分片逐片写回并恢复清单。
+        try {
+          for (let i = touched.length - 1; i >= 0; i--) {
+            const t = touched[i];
+            if (t.kind === 'legacy') QuestionShards.writeAll(t.bankId, t.before);
+            else if (t.emptied) QuestionShards.writeAll(t.bankId, t.beforeAll);
+            else {
+              t.beforeShards.forEach((shard, idx) => QuestionShards.setShard(t.bankId, idx, shard));
+              QuestionShards.setMeta(t.bankId, t.beforeMeta);
+            }
+          }
+          await Storage.flush();
+          e.rolledBack = true;
+        } catch (rollbackErr) {
+          e.rollbackError = rollbackErr;
+          e.rolledBack = false;
+        }
+        throw e;
+      }
     }
   };
 

@@ -222,19 +222,44 @@
           }
           if (corrupted) {
             // 只读扫描落盘的窗口，按实际内容重建清单（不删数据：缺的段早已不在，残留的段全部保留）
-            let f = -1;
-            let l = -1;
-            let total = 0;
-            for (let i = 0; i <= meta.last; i++) {
-              const s = readSeg(i);
-              if (!s.length) continue;
-              if (f < 0) f = i;
-              l = i;
-              total += s.length;
+            const scan = () => {
+              let f = -1;
+              let l = -1;
+              let total = 0;
+              for (let i = 0; i <= meta.last; i++) {
+                const s = readSeg(i);
+                if (!s.length) continue;
+                if (f < 0) f = i;
+                l = i;
+                total += s.length;
+              }
+              return { f: f, l: l, total: total };
+            };
+            let st = scan();
+            // Q-M02：重建出的实际条数可能仍超过 FIFO 上限（段可超过 SEG_SIZE、清单曾虚高）。
+            // 旧实现只把 count 夹到上限、不动分段 → 计数与物理条数脱钩（list 超量、
+            // 后续按 count 裁剪算错位置）。这里在重建窗口内按实际内容从头部物理裁到上限。
+            if (st.total > REVLOG_MAX) {
+              let over = st.total - REVLOG_MAX;
+              for (let i = st.f; i <= st.l && over > 0; i++) {
+                const s = readSeg(i);
+                if (!s.length) continue;
+                if (s.length <= over) {
+                  over -= s.length;
+                  Storage.remove(K.revlogSeg(i));
+                  written.add(i);
+                } else {
+                  s.splice(0, over);
+                  Storage.setSync(K.revlogSeg(i), s);
+                  written.add(i);
+                  over = 0;
+                }
+              }
+              st = scan();
             }
-            meta.first = f < 0 ? 0 : f;
-            meta.last = l < 0 ? -1 : l;
-            meta.count = total;
+            meta.first = st.f < 0 ? 0 : st.f;
+            meta.last = st.l < 0 ? -1 : st.l;
+            meta.count = st.total;
           } else {
             meta.count = REVLOG_MAX;
           }

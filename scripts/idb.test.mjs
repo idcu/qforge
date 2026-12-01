@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 持久化引擎（QB.Store / QB.Storage 双后端）单元测试（Node）
  *
  * 覆盖 G1–G3：
@@ -88,6 +88,136 @@ section('引擎：初始化与同接口读写');
   S.setSync('k1', { v: 1 });
   eq(S.get('k1').v, 1, 'LS 模式 setSync 同步可读');
   eq(window.localStorage.getItem('qb:k1'), '{"v":1}', 'LS 模式仍真实落盘（旧语义不变）');
+  await S.flush();
+}
+
+section('Q-L02 IDB 重试：指数退避 + 次数上限（不再固定 1s 无限空转）');
+{
+  const idb = createMemoryIDB();
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+  const rawBatch = QB.Store.batch.bind(QB.Store);
+  const tries = [];
+  QB.Store.batch = () => { tries.push(Date.now()); return Promise.reject(new Error('模拟 IDB 持续失败')); };
+  const policy = S.__retryPolicy;
+  S.__retryPolicy = { base: 4, maxDelay: 8, limit: 3 };
+  S.setSync('l02-retry', { v: 1 });
+  await new Promise((r) => setTimeout(r, 150));
+  QB.Store.batch = rawBatch;
+  S.__retryPolicy = policy;
+
+  eq(tries.length, 4, 'Q-L02-a 初始 1 次 + 上限 3 次自动重试后停手（实测 ' + tries.length + ' 次）');
+  const gaps = tries.slice(1).map((t, i) => t - tries[i]);
+  ok(gaps.every((g) => g >= 3), 'Q-L02-a 重试间隔按退避增长（' + gaps.join('/') + ' ms）');
+  ok(S._ops.has('l02-retry'), 'Q-L02-a 停手后待写批次仍保留（不丢数据）');
+  eq(S.get('l02-retry').v, 1, 'Q-L02-a 内存缓存仍是待写值');
+
+  await S.flush();
+  eq((await QB.Store.get('l02-retry')).v, 1, 'Q-L02-b 手动 flush 恢复后落盘（不依赖自动重试）');
+  S.clearAll();
+  await S.flush();
+}
+
+section('Q-L08 usageBytes：同一 hash 在 _cache 与 _chunkStates 双份时不双计');
+{
+  const idb = createMemoryIDB();
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: [] });
+  const bank = 'bank_l08';
+  const hash = 'h-l08';
+  const lk = QB.KEYS.reviewState(bank, hash);
+  await QB.Store.batch([{ op: 'set', key: lk, value: { stability: 1, difficulty: 1, last: 1 } }]);
+  S.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+  ok(S._chunkStates.size > 0, 'Q-L08-a 前置：复习状态进了物理块二级缓存');
+  await S.ensureAll(); // usageBytes 要求全量视图
+  S.setSync(lk, { stability: 2, difficulty: 2, last: 2 }); // 同一 hash 又进逻辑键缓存
+
+  const both = S.usageBytes();
+  const saved = [];
+  S._chunkStates.forEach((states, ck) => {
+    if (states && states[hash] !== undefined) { saved.push([ck, states[hash]]); delete states[hash]; }
+  });
+  const cacheOnly = S.usageBytes();
+  saved.forEach(([ck, v]) => { S._chunkStates.get(ck)[hash] = v; });
+
+  ok(both > 0, 'Q-L08-a 用量可算（' + both + ' B）');
+  eq(both, cacheOnly, 'Q-L08-a 同一 hash 只计一次，块内重复条目不再相加');
+  S.clearAll();
+  await S.flush();
+}
+
+section('Q-L05 lsGet 解析失败不再静默：交给 Storage 读失败通道');
+{
+  const idb = createMemoryIDB();
+  const { QB, window } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  window.localStorage.setItem('qb:meta:lsCleanupAt', '{坏的');
+  const before = S.parseFailures;
+  const v = await QB.Store.get('meta:lsCleanupAt');
+  eq(v, undefined, 'Q-L05-a 返回值语义不变（仍给默认值）');
+  eq(S.parseFailures, before + 1, 'Q-L05-a 解析失败计数 +1（不再静默吞掉）');
+  ok(S.lastParseError && S.lastParseError.key === 'meta:lsCleanupAt', 'Q-L05-a lastParseError 带上键名');
+  window.localStorage.removeItem('qb:meta:lsCleanupAt');
+}
+
+section('Q-L06 op:clear 的 LS 副作用随事务提交，不回滚丢盘');
+{
+  const fail = { on: false, key: null };
+  const idb = createMemoryIDB({ failWrite: (store, key) => fail.on && key === fail.key });
+  const { QB, window } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  S.setSync('legacy-biz', { v: 1 }); // LS 里的旧业务副本
+  eq(JSON.parse(window.localStorage.getItem('qb:legacy-biz')).v, 1, 'Q-L06-a 前置：LS 有旧业务键');
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+
+  fail.on = true; fail.key = 'c6-set';
+  let threw = null;
+  try { await QB.Store.batch([{ op: 'clear' }, { op: 'set', key: 'c6-set', value: 1 }]); } catch (e) { threw = e; }
+  fail.on = false;
+
+  ok(threw !== null, 'Q-L06-a 事务失败仍抛错');
+  ok(window.localStorage.getItem('qb:legacy-biz') !== null,
+    'Q-L06-a 事务回滚时 LS 旧副本不被删（副作用不在事务内）');
+
+  await QB.Store.batch([{ op: 'clear' }]);
+  eq(window.localStorage.getItem('qb:legacy-biz'), null, 'Q-L06-b 事务提交后才是真正清理 LS 旧副本');
+  S.clearAll();
+  await S.flush();
+}
+
+section('Q-L07 logTail：无 b 的旧日志不再被丢弃（与 RevlogStore.list() 同口径）');
+{
+  const idb = createMemoryIDB();
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: [] });
+  await QB.Store.batch([
+    {
+      op: 'set', key: 'user:revlog:0', value: [
+        { id: 'rl-old', t: 1, h: 'h-old', r: 3 },
+        { id: 'rl-new', t: 2, h: 'h-new', r: 3, b: 'bank_l07' }
+      ]
+    },
+    { op: 'set', key: 'user:revlog:meta', value: { v: 2, segSize: 200, first: 0, last: 0, count: 2 } }
+  ]);
+  const tail = await QB.Store.logTail('bank_l07', 10);
+  const ids = tail.map((e) => e.id);
+  ok(ids.indexOf('rl-old') >= 0, 'Q-L07-a 无 b 的旧日志出现在尾视图里（' + ids.join(',') + '）');
+  ok(ids.indexOf('rl-new') >= 0, 'Q-L07-a 本库日志同样在');
+  const other = (await QB.Store.logTail('bank_other', 10)).map((e) => e.id);
+  eq(other.join(','), 'rl-old', 'Q-L07-a 其它库只看到未归属旧日志');
+  S.clearAll();
   await S.flush();
 }
 
@@ -265,6 +395,38 @@ section('迁移 v6：中断期间键集合改变（键数不变）→ 不复用�
   eq((await QB.DB.questions.list(seeded.bank.id, {})).items.length, 420, '题目数量未变（420）');
 }
 
+section('Q-H02 迁移续传：已迁键的值被改写 → 值链不一致，不复用断点（新值必须进 IDB）');
+{
+  const fail = { on: true, count: 0, at: 40 };
+  const idb = createMemoryIDB({ failWrite: () => (fail.on ? (++fail.count === fail.at) : false) });
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await seedData(QB);
+  S.setSync(QB.KEYS.metaSchema, 5);
+  await throwsAsync(() => QB.Migration.run(), /模拟写入失败|完整性|事务/, '首轮迁移中途被打断');
+  const prog = QB.Store.migrationProgress();
+  ok(prog && prog.done > 0 && prog.done < prog.total, '断点落在中途（done=' + (prog && prog.done) + '/' + (prog && prog.total) + '）');
+  ok(prog && typeof prog.doneChain === 'string' && prog.doneChain.length === 8,
+    '断点记录已迁前缀的值链（doneChain=' + (prog && prog.doneChain) + '）');
+  const domainOf = () => QB.Store.lsSource().keys().filter((k) => !QB.Store.isBootstrap(k));
+  const before = domainOf().length;
+  // 只改值、不改键集合：键集指纹完全不变（旧判据会误判可续传），值链必须变
+  const banks = S.get(QB.KEYS.banks);
+  ok(Array.isArray(banks) && banks.length > 0, '题库清单可读（' + (banks && banks.length) + ' 项）');
+  S.setSync(QB.KEYS.banks, banks.map((b) => Object.assign({}, b, { note: '值链探针' })));
+  eq(domainOf().length, before, '键集合未变（只改了一个已迁键的值）');
+  fail.on = false;
+  const r = await QB.Migration.run();
+  eq(r.backend.backend, 'idb', '值变化后迁移仍成功');
+  eq(r.backend.migrated.resumed, false, '值链不一致 → 不复用断点');
+  eq(r.backend.migrated.startAt, 0, '续传起点回到 0（不跳前缀）');
+  const now = await QB.Store.get(QB.KEYS.banks); // 直读 IDB 侧（不是门面缓存，避免「缓存里是新值」的假绿）
+  ok(Array.isArray(now) && now.some((b) => b && b.note === '值链探针'),
+    '改写后的新值进了 IDB（跳过前缀会把旧值留在 IDB，随后清理 LS 就永久丢新值）');
+  ok(await lsMatchesIdb(QB), '全量重迁后逐键一致');
+}
+
 section('迁移 v6：进度订阅（百分比 / 已完成分片 / 总片数）');
 {
   const idb = createMemoryIDB();
@@ -313,6 +475,111 @@ section('H3：迁移完成 + 首次启动校验通过 → 自动清理旧 LS（�
   // 二次启动幂等：不重复清理、不报错
   const again = await S.initStore();
   eq(again.cleanup, null, '二次启动不再重复清理');
+}
+
+section('Q-H02 清理门禁：IDB 缺键时不得删 LS 备份（旧实现只看 retained 标记就删）');
+{
+  const idb = createMemoryIDB();
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await seedData(QB);
+  S.setSync(QB.KEYS.metaSchema, 5);
+  await QB.Migration.run();
+  const domainOf = () => QB.Store.lsSource().keys().filter((k) => !QB.Store.isBootstrap(k));
+  const lsKeysBefore = domainOf().length;
+  ok(lsKeysBefore > 0, '迁移后 LS 备份仍在（' + lsKeysBefore + ' 键）');
+  eq(QB.Store.lsSource().get('meta:lsBackupState'), 'retained', '清理前状态为 retained');
+
+  // 模拟 IDB 侧丢键（清理/损坏/被回收）：逻辑读整批返回空
+  const origMany = QB.Store.readLogicalMany;
+  QB.Store.readLogicalMany = async () => ({});
+  const info = await S.initStore();
+  QB.Store.readLogicalMany = origMany;
+
+  ok(info.cleanup && info.cleanup.blocked === true,
+    '缺键 → 清理被门禁挡下（blocked=' + (info.cleanup && info.cleanup.blocked) + '）');
+  eq(info.cleanup && info.cleanup.removed, 0, '一个 LS 业务键都没删');
+  eq(domainOf().length, lsKeysBefore, 'LS 备份完整保留（唯一副本不丢）');
+  eq(QB.Store.lsSource().get('meta:lsBackupState'), 'retained-blocked', '状态改为 retained-blocked（不再重复清理）');
+  const blocked = QB.Store.lsSource().get('meta:lsCleanupBlocked');
+  ok(blocked && blocked.missing > 0 && Array.isArray(blocked.samples), '留下可诊断的阻断记录（缺失 ' + (blocked && blocked.missing) + ' 键）');
+
+  const again = await S.initStore();
+  eq(again.cleanup, null, 'retained-blocked 不重复门禁校验（不反复付读取成本）');
+  eq(domainOf().length, lsKeysBefore, '二次启动仍不删 LS 备份');
+}
+
+section('Q-H02 清理门禁：v4 聚合键（user:review:<bank> / user:revlog）按目标结构判，不得被永久挡住');
+{
+  const idb = createMemoryIDB();
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  QB.DB.init();
+  const bank = await QB.DB.banks.create({ name: 'Q-H02 聚合键' });
+  const qs = Array.from({ length: 6 }, (_, i) => ({
+    type: 'single',
+    question: '聚合题 ' + i + '？' + 'y'.repeat(20),
+    options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }],
+    answer: 'A',
+    contentHash: '2:' + (i + 1).toString(16).padStart(8, '0')
+  }));
+  QB.QuestionShards.writeAll(bank.id, qs);
+  const agg = {};
+  qs.forEach((q) => { agg[q.contentHash] = { algo: 'fsrs', stability: 2, difficulty: 4, due: 1, reps: 1, lapses: 0, last: 1 }; });
+  S.setSync(QB.KEYS.review(bank.id), agg);
+  S.setSync(QB.KEYS.revlog, qs.map((q, i) => ({ id: 'al' + i, t: i, h: q.contentHash, r: 3 })));
+  S.setSync(QB.KEYS.metaSchema, 5);
+
+  const r = await QB.Migration.run();
+  eq(r.backend.backend, 'idb', '聚合布局迁移到 IDB');
+  ok(QB.RevlogStore.list().length === qs.length, '聚合 revlog 拆成日志段（' + QB.RevlogStore.list().length + ' 条）');
+  const cover = await QB.Store.verifyLSInIdb();
+  eq(cover.missing, 0, '聚合键不算「缺失」（按目标结构判，不按原键名）');
+
+  const info = await S.initStore();
+  ok(info.cleanup && info.cleanup.removed > 0, '清理不被挡住（回收 ' + (info.cleanup && info.cleanup.removed) + ' 键）');
+  eq(QB.Store.lsSource().get('meta:lsBackupState'), 'cleaned', '状态推进到 cleaned');
+  eq((await QB.DB.questions.list(bank.id, {})).items.length, qs.length, '清理后题目数不变');
+}
+
+section('Q-H07 覆盖导入的落盘校验必须读盘（缓存视图恒真会漏掉「写入少片」）');
+{
+  const idb = createMemoryIDB();
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+  QB.DB.init();
+  const bank = await QB.DB.banks.create({ name: 'Q-H07 覆盖校验' });
+  const mkQs = (tag, n) => Array.from({ length: n }, (_, i) => ({
+    type: 'single',
+    question: tag + ' 题 ' + i + '？' + 'y'.repeat(20),
+    options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }],
+    answer: 'A'
+  }));
+  await QB.DB.questions.insertMany(bank.id, mkQs('旧', 3), { dedupe: false, mode: 'overwrite' });
+  eq((await QB.DB.questions.list(bank.id, {})).items.length, 3, '覆盖前库内 3 题');
+
+  // 写入成功但盘上少一题（模拟静默丢片）；缓存视图仍会返回全量，旧实现因此恒判通过
+  const origFresh = QB.QuestionShards.readAllFresh;
+  let freshCalls = 0;
+  QB.QuestionShards.readAllFresh = async (bid) => {
+    freshCalls++;
+    const disk = await origFresh.call(QB.QuestionShards, bid);
+    return disk.slice(0, -1);
+  };
+  let err = null;
+  try {
+    await QB.DB.questions.insertMany(bank.id, mkQs('新', 5), { dedupe: false, mode: 'overwrite' });
+  } catch (e) { err = e; }
+  QB.QuestionShards.readAllFresh = origFresh;
+
+  ok(!!err && /落盘校验失败/.test(err.message || ''), '盘上少 1 题 → 抛「落盘校验失败」（' + (err && err.message) + '）');
+  ok(freshCalls >= 1, '校验走读盘视图 readAllFresh（调用 ' + freshCalls + ' 次）');
+  eq((await QB.DB.questions.list(bank.id, {})).items.length, 3, '校验失败回滚到覆盖前的 3 题');
 }
 
 section('迁移 v6：多标签并发只迁移一次');
@@ -2890,7 +3157,243 @@ section('P0-01 性能：append/update 真读盘的配对读数（5k / 50k）');
   }
 }
 
+section('Q-M05：removeMany 落盘校验与失败回滚');
+{
+  const fail = { on: false, key: null };
+  const idb = createMemoryIDB({ failWrite: (store, key) => fail.on && key === fail.key });
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+  QB.DB.init();
+
+  const SHARD = QB.QuestionShards.SHARD_SIZE;
+  const bank = await QB.DB.banks.create({ name: 'M05 库' });
+  const qs = [];
+  for (let i = 0; i < SHARD * 3; i++) {
+    qs.push({
+      id: 'm5-' + i, type: 'single', question: 'M05 ' + i,
+      options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }], answer: 'A'
+    });
+  }
+  await QB.DB.questions.insertMany(bank.id, qs, { dedupe: false });
+  const beforeIds = (await QB.QuestionShards.readAllFresh(bank.id)).map((q) => q.id);
+  eq(beforeIds.length, SHARD * 3, 'M05 基线 3 片就绪');
+
+  // a/b：第 2 片写入失败 → 调用方 reject；恢复后盘上仍为完整基线
+  const victim = ['m5-' + SHARD, 'm5-' + (SHARD + 1)];
+  fail.on = true; fail.key = QB.KEYS.questionShard(bank.id, 1);
+  let err = null;
+  try { await QB.DB.questions.removeMany(victim); } catch (e) { err = e; }
+  ok(!!err, 'M05-a 落盘失败时 removeMany reject（不假成功）');
+  ok(err && (err.code === 'REMOVE_MANY_VERIFY' || err.name === 'QuotaExceededError' ||
+    /Quota|写入|事务/.test(String(err.message))),
+    'M05-a 错误可观测（' + (err ? (err.code || err.name || err.message) : '无') + '）');
+  fail.on = false;
+  await S.flush().catch(() => { /* 恢复后把待写收敛 */ });
+  const afterFail = (await QB.QuestionShards.readAllFresh(bank.id)).map((q) => q.id);
+  ok(afterFail.length === beforeIds.length && beforeIds.every((x, i) => afterFail[i] === x),
+    'M05-b 失败后回滚，盘上题目与删除前一致');
+  eq(QB.QuestionShards.count(bank.id), SHARD * 3, 'M05-b 内存视图同样回到删除前');
+
+  // c：正常路径（同一批 id）
+  const res = await QB.DB.questions.removeMany(victim);
+  eq(res.removed, 2, 'M05-c 正常路径 removed=2');
+  await S.flush();
+  const afterOk = (await QB.QuestionShards.readAllFresh(bank.id)).map((q) => q.id);
+  eq(afterOk.length, SHARD * 3 - 2, 'M05-c 落盘后 fresh 读少 2 题');
+  ok(afterOk.indexOf(victim[0]) < 0 && afterOk.indexOf(victim[1]) < 0, 'M05-c 待删 id 不在盘上');
+  eq((await QB.QuestionShards.metaOfFresh(bank.id)).count, SHARD * 3 - 2, 'M05-c 清单 count 同步');
+
+  // d：整片删空触发 compact（重编号后仍要回读通过）
+  const bank2 = await QB.DB.banks.create({ name: 'M05 compact' });
+  const qs2 = [];
+  for (let i = 0; i < SHARD * 2; i++) {
+    qs2.push({ id: 'm5b-' + i, type: 'judge', question: 'M05B ' + i, answer: '正确' });
+  }
+  await QB.DB.questions.insertMany(bank2.id, qs2, { dedupe: false });
+  const firstShard = (await QB.QuestionShards.shardOfFresh(bank2.id, 0)).map((q) => q.id);
+  const res2 = await QB.DB.questions.removeMany(firstShard);
+  eq(res2.removed, SHARD, 'M05-d 整片删空 removed=' + SHARD);
+  await S.flush();
+  const all2 = await QB.QuestionShards.readAllFresh(bank2.id);
+  const meta2 = await QB.QuestionShards.metaOfFresh(bank2.id);
+  eq(all2.length, SHARD, 'M05-d compact 后剩 1 片题量');
+  eq(meta2.count, SHARD, 'M05-d 清单 count 与题量一致');
+  eq(meta2.sizes.length, 1, 'M05-d 分片重编号为 1 片');
+  ok(!all2.some((q) => firstShard.indexOf(q.id) >= 0), 'M05-d 被删整片题目不在盘上');
+}
+
+section('Q-M01：readBack 判据与 _isIdb() 同源，IDB 后端不可读时响亮失败');
+{
+  const idb = createMemoryIDB();
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+  QB.DB.init();
+
+  const bank = await QB.DB.banks.create({ name: 'M01 库' });
+  const key = QB.KEYS.banks;
+  await S.flush();
+
+  const diskBanks = await S.readBack(key, null);
+  ok(Array.isArray(diskBanks) && diskBanks.length === 1 && diskBanks[0].id === bank.id,
+    'M01-a 正常态 readBack 读到磁盘题库清单');
+
+  // b：缓存里塞一个磁盘上不存在的值 —— 旧口径（Store.available 判据失效时退 _freshValue）
+  //    会把它当成「磁盘回读」；新口径必须仍返回磁盘真实值。
+  S._cache.set(key, [{ id: 'fake', name: '缓存伪造' }]);
+  const cachedView = S.getFresh(key, null);
+  ok(Array.isArray(cachedView) && cachedView[0].id === 'fake', 'M01-b 对照：getFresh 命中的是缓存（同一份内存）');
+  const again = await S.readBack(key, null);
+  ok(Array.isArray(again) && again[0] && again[0].id === bank.id, 'M01-b readBack 不回退缓存（读到磁盘真实值）');
+  S._cache.delete(key);
+
+  // c：mode=idb 但后端不可读 → 必须抛，不能静默退回缓存（否则写后校验恒真）
+  const avail = QB.Store.available;
+  QB.Store.available = false;
+  let err = null;
+  try { await S.readBack(key, null); } catch (e) { err = e; }
+  ok(!!err, 'M01-c 后端不可读时 readBack 抛错（不静默退回缓存）');
+  eq(err && err.code, 'STORAGE_READBACK_UNAVAILABLE', 'M01-c 错误码可归因');
+  eq(err && err.reason, 'unavailable', 'M01-c 错误带原因');
+  eq(S.mode, 'idb', 'M01-c 仍处于 IDB 模式（判据只认 _isIdb）');
+  QB.Store.available = avail;
+  ok((await S.readBack(key, null))[0].id === bank.id, 'M01-c 恢复后端后 readBack 正常');
+
+  // d：LS 模式语义不变（本来就直读原文）
+  const L = await makeHarness({});
+  L.QB.DB.init();
+  const S2 = L.QB.Storage;
+  S2.setSync('m01:probe', { a: 1 });
+  eq((await S2.readBack('m01:probe', null)).a, 1, 'M01-d LS 模式 readBack 仍直读磁盘原文');
+  eq(await S2.readBack('m01:missing', 'D'), 'D', 'M01-d LS 模式缺失返回默认值');
+}
+
+section('Q-M03：删库级联与题库元数据同一事务');
+{
+  const fail = { on: false, key: null };
+  const idb = createMemoryIDB({ failWrite: (store, key) => fail.on && key === fail.key });
+  const { QB } = await makeHarness({ indexedDB: idb });
+  const S = QB.Storage;
+  await S.initStore();
+  await QB.Store.migrateToIdb(QB.Store.lsSource());
+  S.adoptStore({ mode: 'idb', records: await QB.Store.readAll(true) });
+  QB.DB.init();
+
+  const bank = await QB.DB.banks.create({ name: 'M03 库' });
+  await QB.DB.questions.insertMany(bank.id, [
+    { type: 'judge', question: 'M03 题1', answer: '正确' },
+    { type: 'judge', question: 'M03 题2', answer: '错误' }
+  ], { dedupe: false });
+  const items = (await QB.DB.questions.list(bank.id, {})).items;
+  await QB.DB.progress.wrongAdd(bank.id, items[0]);
+  await QB.DB.progress.favoriteToggle(bank.id, items[1]);
+  await S.flush(); // 收藏走防抖 set，先确保种子数据真在盘上
+
+  // a：元数据写失败 → 整个事务 reject（级联的删除不能单独提交）
+  fail.on = true; fail.key = QB.KEYS.banks;
+  let err = null;
+  try { await QB.DB.banks.remove(bank.id); } catch (e) { err = e; }
+  ok(!!err, 'M03-a 元数据写失败时删库 reject');
+
+  // b：直接读 IDB（不 flush，避免触发重试把整批补写）——盘上必须四类数据都还在
+  const diskBanks = await QB.Store.get(QB.KEYS.banks);
+  ok(Array.isArray(diskBanks) && diskBanks.some((b) => b.id === bank.id), 'M03-b 题库元数据仍在盘上');
+  const diskShard = await QB.Store.get(QB.KEYS.questionShard(bank.id, 0));
+  eq(Array.isArray(diskShard) ? diskShard.length : 0, 2, 'M03-b 题目未被半删');
+  const diskWrong = await QB.Store.get(QB.KEYS.wrong(bank.id));
+  eq(Array.isArray(diskWrong) ? diskWrong.length : 0, 1, 'M03-b 错题仍在盘上');
+  const diskFav = await QB.Store.get(QB.KEYS.favorite(bank.id));
+  eq(Array.isArray(diskFav) ? diskFav.length : 0, 1, 'M03-b 收藏仍在盘上');
+
+  // c：恢复后重试 → 整批（级联 + 元数据）一起完成，不存在半态
+  fail.on = false;
+  await S.flush().catch(() => { /* 失败批次的重试在这里提交 */ });
+  eq((await QB.DB.banks.list()).some((b) => b.id === bank.id), false, 'M03-c 重试后题库从列表消失');
+  eq((await QB.QuestionShards.readAllFresh(bank.id)).length, 0, 'M03-c 重试后题目清空');
+  eq((await QB.Store.get(QB.KEYS.wrong(bank.id))), undefined, 'M03-c 重试后错题键清空');
+  eq((await QB.Store.get(QB.KEYS.favorite(bank.id))), undefined, 'M03-c 重试后收藏键清空');
+
+  // d：cascade=false 只删元数据，题目保留（原语义不变）
+  const bank2 = await QB.DB.banks.create({ name: 'M03 保留库' });
+  await QB.DB.questions.insertMany(bank2.id, [
+    { type: 'judge', question: 'M03 保留题', answer: '正确' }
+  ], { dedupe: false });
+  await QB.DB.banks.remove(bank2.id, { cascade: false });
+  await S.flush();
+  eq((await QB.DB.banks.list()).some((b) => b.id === bank2.id), false, 'M03-d cascade=false 只删元数据');
+  eq((await QB.QuestionShards.readAllFresh(bank2.id)).length, 1, 'M03-d 题目保留');
+}
+
 /* ============================================================ */
+section('Q-M06 无 BroadcastChannel：LocalStorage 信标兜底 + 双通道皆无告警');
+{
+  const idb = createMemoryIDB();
+  const H = await makeHarness({ indexedDB: idb });
+  const QB = H.QB;
+  QB.DB.init();
+  QB.Store.writeMarker('idb');
+  await QB.Storage.initStore();
+  const S = QB.Storage;
+  const LS = H.window.localStorage;
+  const oldBc = S._bc;
+  const beaconKey = S.fullKeyOf('user:idbWriteBeacon');
+  const errs = [];
+  const off = S.onError((e) => errs.push(e));
+  try {
+    S._bc = null; // 模拟旧 Safari / 受限环境：没有 BroadcastChannel
+    eq(S.crossTabSync().mode, 'storage', '无 BroadcastChannel 环境报告 storage 兜底');
+    LS.removeItem(beaconKey);
+    S._broadcastIdbWrite([QB.KEYS.banks]);
+    const raw = LS.getItem(beaconKey);
+    ok(!!raw, '无 BroadcastChannel 时写入 LocalStorage 信标');
+    const d = JSON.parse(raw);
+    eq(d.keys.join(','), QB.KEYS.banks, '信标只携带键名（不传值）');
+
+    // storage 事件 → 信标分支 → 按键重读 IDB（确定性 await，不依赖定时器）
+    let beaconEv = null;
+    const origBeacon = S._handleWriteBeacon;
+    S._handleWriteBeacon = function (ev) { beaconEv = ev; return origBeacon.call(this, ev); };
+    S._handleExternalChange({ key: beaconKey, newValue: raw });
+    S._handleWriteBeacon = origBeacon;
+    ok(beaconEv && beaconEv.newValue === raw, 'storage 事件被识别为跨标签信标');
+    const stale = [{ id: 'stale', name: '旧缓存' }];
+    S._cache.set(QB.KEYS.banks, stale);
+    await S._handleWriteBeacon({ newValue: raw });
+    ok(S._cache.get(QB.KEYS.banks) !== stale, '信标触发按键重读，被污染的旧缓存被丢弃/替换');
+
+    // 键过多 → 只发整体失效信号，清空缓存视图
+    const many = [];
+    for (let i = 0; i < 201; i++) many.push('meta:k' + i);
+    S._broadcastIdbWrite(many);
+    const big = JSON.parse(LS.getItem(beaconKey));
+    eq(big.keys, null, '键数超阈值 → 信标 keys=null（整体失效）');
+    S._cache.set('meta:polluted', 1);
+    S._handleExternalChange({ key: beaconKey, newValue: JSON.stringify(big) });
+    ok(!S._cache.has('meta:polluted'), '整体失效信号清空本地缓存视图');
+
+    // 双通道皆无：只告警一次
+    H.window.localStorage = null;
+    try {
+      eq(S.crossTabSync().mode, 'none', '无任何跨标签通道时 mode=none');
+      S._broadcastIdbWrite([QB.KEYS.banks]);
+      S._broadcastIdbWrite([QB.KEYS.banks]);
+    } finally {
+      H.window.localStorage = LS;
+    }
+    const crossErrs = errs.filter((e) => e && e.code === 'IDB_CROSS_TAB_UNSYNCED');
+    eq(crossErrs.length, 1, '双通道皆无只告警一次（实测 ' + crossErrs.length + ' 次）');
+    eq(S.crossTabSync().warned, true, 'crossTabSync.warned 置位');
+  } finally {
+    S._bc = oldBc;
+    off();
+  }
+}
+
 console.log('\n================ 汇总 ================');
 console.log('通过: ' + pass + '，失败: ' + failures.length);
 if (failures.length) {
@@ -2899,3 +3402,8 @@ if (failures.length) {
 } else {
   console.log('持久化引擎 / 迁移测试全部通过 ✅');
 }
+
+
+
+
+

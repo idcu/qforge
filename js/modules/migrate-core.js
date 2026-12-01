@@ -11,8 +11,35 @@
   /** 持锁迁移期间续租间隔：远小于 TTL，保证「胜者只是慢」时等待者不会误判为崩溃 */
   const LOCK_RENEW_MS = 2000;
 
+  /**
+   * 数据 schema 版本（Q-M19）。
+   * - 无版本戳（新装）→ 0；
+   * - 合法整数（含纯数字串）→ 原值；
+   * - 非数字 / 负数 / 小数 → `SCHEMA_INVALID`，**不再按 0 跑全链迁移**；
+   * - 高于当前 `SCHEMA_VERSION` → `SCHEMA_TOO_NEW`，**不再按 v7 读写**。
+   * 两类异常都在任何写入之前抛出；app.js 据此置全局只读门禁并显示横幅，
+   * 保证「应用可启动、但本次绝不改写数据」。
+   */
   function currentVersion() {
-    return Number(QB.Storage.get(QB.KEYS.metaSchema, 0)) || 0;
+    const raw = QB.Storage.get(QB.KEYS.metaSchema, undefined);
+    if (raw === undefined || raw === null || raw === '') return 0;
+    const text = typeof raw === 'string' ? raw.trim() : raw;
+    const numeric = (typeof text === 'number' || /^\d+$/.test(String(text))) && isFinite(Number(text));
+    const n = numeric ? Number(text) : NaN;
+    if (!numeric || Math.floor(n) !== n || n < 0) {
+      const e = new Error('schema 版本戳不可识别（' + String(raw) + '）：已停止自动迁移，现有数据未改动');
+      e.code = 'SCHEMA_INVALID';
+      e.raw = raw;
+      throw e;
+    }
+    if (n > SCHEMA_VERSION) {
+      const e = new Error('数据由更新版本创建（schema v' + n + ' > 当前 v' + SCHEMA_VERSION +
+        '）：请升级应用后再打开；本次未改动任何数据');
+      e.code = 'SCHEMA_TOO_NEW';
+      e.fromVersion = n;
+      throw e;
+    }
+    return n;
   }
 
   /**
