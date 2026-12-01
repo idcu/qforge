@@ -1190,6 +1190,115 @@ section('L-25：批量请求有界并发（不丢不重）');
   eq(list.length, 6, '返回值来自完成后回读的真实列表（而非最后一个并发响应）');
 }
 
+section('Q-M04：批量部分失败可续、错题重试不重复计数');
+{
+  const ctx = await createHarness(path.resolve(__dirname, '..'));
+  const { QB } = ctx;
+  QB.CONFIG.DATA_BACKEND = 'api';
+  QB.CONFIG.API_BASE_URL = '';
+  QB.CONFIG.NETWORK.API_CONCURRENCY = 4;
+  const json = (obj, status) => new Response(JSON.stringify(obj), {
+    status: status || 200, headers: { 'Content-Type': 'application/json' }
+  });
+  const attempt = async (fn) => { try { return { ok: true, value: await fn() }; } catch (e) { return { ok: false, error: e }; } };
+
+  const bankList = [{ id: 'b1', name: '库1' }, { id: 'b2', name: '库2' }, { id: 'b3', name: '库3' }];
+  const wrong = new Map();   // question_key -> { question_key, wrong_count, last_event_id }
+  const posted = [];         // { key, eventId }
+  const deleteCalls = [];
+  let failWrong = null;      // question_key -> 剩余失败次数
+  let failDelete = null;     // bankId -> 剩余失败次数
+  QB.ApiAdapter.useFetch(async (url, opts) => {
+    const u = String(url);
+    const method = (opts && opts.method) || 'GET';
+    if (method === 'GET' && /\/api\/banks$/.test(u)) return json({ items: bankList, total: bankList.length });
+    if (method === 'POST' && /\/api\/banks\/[^/]+\/questions\/batch$/.test(u)) {
+      const bankId = u.slice(u.indexOf('/banks/') + 7, u.indexOf('/questions'));
+      deleteCalls.push(bankId);
+      if (failDelete && failDelete[bankId] > 0) { failDelete[bankId] -= 1; throw new Error('network delete'); }
+      const body = JSON.parse(opts.body || '{}');
+      return json({ removed: (body.ids || []).length });
+    }
+    if (method === 'GET' && /\/api\/banks\/[^/]+\/wrong$/.test(u)) {
+      return json({ items: Array.from(wrong.values()).map((w) => Object.assign({}, w)) });
+    }
+    if (method === 'POST' && /\/api\/banks\/[^/]+\/wrong$/.test(u)) {
+      const body = JSON.parse(opts.body || '{}');
+      posted.push({ key: body.question_key, eventId: body.event_id || null });
+      if (failWrong && failWrong[body.question_key] > 0) {
+        failWrong[body.question_key] -= 1;
+        throw new Error('network wrong');
+      }
+      const cur = wrong.get(body.question_key);
+      // 与参考后端同语义：同一 event_id 的重复提交是 no-op；不同批次仍 +1
+      if (cur && body.event_id && cur.last_event_id === body.event_id) return json({ items: [] });
+      if (cur) {
+        cur.wrong_count += 1;
+        if (body.event_id) cur.last_event_id = body.event_id;
+      } else {
+        wrong.set(body.question_key, {
+          question_key: body.question_key, wrong_count: 1, last_event_id: body.event_id || null
+        });
+      }
+      return json({ items: [] });
+    }
+    return json({});
+  });
+
+  const qs = Array.from({ length: 6 }, (_, i) => ({ type: 'judge', question: 'M04 题' + i }));
+  const keys = qs.map((q) => QB.makeQuestionKey(q));
+
+  // a：一条首次失败 → 只重试该条，same event_id，最终每条恰好一次
+  failWrong = {};
+  failWrong[keys[2]] = 1;
+  const first = await attempt(() => QB.ApiAdapter.progress.wrongAddMany('b1', qs));
+  eq(first.ok, true, 'M04-a 瞬时失败被重试吸收（不整批 reject）');
+  const list = first.ok ? first.value : [];
+  eq(list.length, 6, 'M04-a 部分失败后重试，最终 6 条全部加入');
+  eq(keys.every((k) => wrong.has(k)), true, 'M04-a 每个 key 都在服务端');
+  eq(keys.every((k) => wrong.has(k) && wrong.get(k).wrong_count === 1), true,
+    'M04-a 重试不重复计数（每条 wrong_count=1）');
+  const retried = posted.filter((p) => p.key === keys[2]);
+  eq(retried.length, 2, 'M04-a 只重试失败的那一条（其余不重发）');
+  ok(retried.length === 2 && !!retried[0].eventId && retried[0].eventId === retried[1].eventId,
+    'M04-a 重试沿用同一 event_id');
+
+  // b：不同批次对同一题仍按既有语义 +1（幂等键不吞掉重复记错）
+  wrong.clear(); posted.length = 0; failWrong = null;
+  await QB.ApiAdapter.progress.wrongAddMany('b1', [qs[0]]);
+  await QB.ApiAdapter.progress.wrongAddMany('b1', [qs[0]]);
+  eq(wrong.get(keys[0]).wrong_count, 2, 'M04-b 两个不同批次 → wrong_count=2（语义不变）');
+  ok(posted[0].eventId !== posted[1].eventId, 'M04-b 不同批次的 event_id 不同');
+
+  // c：永久失败 → 显式 PARTIAL_BATCH，已成功项不重发、不丢
+  wrong.clear(); posted.length = 0;
+  failWrong = {}; failWrong[keys[3]] = 99;
+  const bad = await attempt(() => QB.ApiAdapter.progress.wrongAddMany('b1', qs));
+  eq(bad.ok, false, 'M04-c 永久失败时抛错（不再整批静默）');
+  eq(bad.error && bad.error.code, 'PARTIAL_BATCH', 'M04-c 错误码 PARTIAL_BATCH');
+  eq(bad.error && bad.error.added, 5, 'M04-c 已成功 5 条');
+  eq(bad.error && bad.error.failed && bad.error.failed.join(','), keys[3], 'M04-c 只报告失败的那一条');
+  eq(posted.filter((p) => p.key === keys[3]).length, 2, 'M04-c 失败项只重试一次（合计 2 次）');
+  eq(keys.filter((k) => k !== keys[3]).every((k) => posted.filter((p) => p.key === k).length === 1), true,
+    'M04-c 成功项各只提交一次（不随整批重放）');
+
+  // d：删题跨 3 库，1 库首次失败 → 自动重试后整体成功
+  failDelete = { b2: 1 }; deleteCalls.length = 0;
+  const del = await attempt(() => QB.ApiAdapter.questions.removeMany(['q1', 'q2']));
+  eq(del.ok, true, 'M04-d 单库瞬时失败被幂等重试吸收');
+  eq(del.value && del.value.removed, 6, 'M04-d removed 汇总 3 库（2×3）');
+  eq(deleteCalls.filter((id) => id === 'b2').length, 2, 'M04-d 失败库 b2 被重试一次');
+
+  // e：删题 1 库永久失败 → 带已成功条数与失败库上抛
+  failDelete = { b2: 99 }; deleteCalls.length = 0;
+  const delBad = await attempt(() => QB.ApiAdapter.questions.removeMany(['q1', 'q2']));
+  eq(delBad.ok, false, 'M04-e 永久失败时抛错');
+  eq(delBad.error && delBad.error.code, 'PARTIAL_BATCH', 'M04-e 错误码 PARTIAL_BATCH');
+  eq(delBad.error && delBad.error.removed, 4, 'M04-e removed 保留另 2 库的成功结果');
+  eq(delBad.error && (delBad.error.failedBanks || []).join(','), 'b2', 'M04-e 只报告失败库 b2');
+  QB.ApiAdapter.useFetch(null);
+}
+
 section('L-27：作答历史只发已知字段（客户端白名单）');
 {
   const ctx = await createHarness(path.resolve(__dirname, '..'));

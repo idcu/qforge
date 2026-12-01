@@ -127,6 +127,14 @@
         for (let i = 0; i < a.length; i++) if (!Helpers.deepEqual(a[i], b[i])) return false;
         return true;
       }
+      // Q-L09：Date/RegExp/Map 等非普通对象的自有键为空，旧实现会把它们与 `{}` 判成相等
+      // （迁移逐批回读校验因此可能放过类型错位）。按构造器区分：同类时间对象比时间值，
+      // 正则比字面量，其它非普通对象一律判不等（宁可多报不一致，也不静默误判相等）。
+      const ctorA = a.constructor;
+      if (ctorA !== b.constructor) return false;
+      if (ctorA === Date) return a.getTime() === b.getTime();
+      if (ctorA === RegExp) return String(a) === String(b);
+      if (ctorA !== Object && ctorA !== undefined) return false;
       let countA = 0;
       for (const k in a) if (Object.prototype.hasOwnProperty.call(a, k)) countA++;
       let countB = 0;
@@ -150,6 +158,34 @@
     /** 延迟 */
     sleep(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));
+    },
+
+    /**
+     * 字节 → 文本（导入专用）：识别 BOM（UTF-8 / UTF-16LE / UTF-16BE），
+     * 不是合法 UTF-8 时回落 GBK。CSV/TXT 不能假定 UTF-8：Excel 中文导出多为 GBK，
+     * 强行按 UTF-8 解码会整表乱码且无提示。
+     * @param {ArrayBuffer|Uint8Array} bytes
+     * @returns {{text: string, encoding: string, fallback: boolean}} fallback=true 表示按 GBK 回落
+     */
+    decodeText(bytes) {
+      const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (u8.length >= 3 && u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) {
+        return { text: new TextDecoder('utf-8').decode(u8.subarray(3)), encoding: 'utf-8', fallback: false };
+      }
+      if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) {
+        return { text: new TextDecoder('utf-16le').decode(u8), encoding: 'utf-16le', fallback: false };
+      }
+      if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) {
+        return { text: new TextDecoder('utf-16be').decode(u8), encoding: 'utf-16be', fallback: false };
+      }
+      try {
+        return { text: new TextDecoder('utf-8', { fatal: true }).decode(u8), encoding: 'utf-8', fallback: false };
+      } catch (e) { /* 非法 UTF-8 序列 → 按中文环境常见编码回落 */ }
+      try {
+        return { text: new TextDecoder('gbk').decode(u8), encoding: 'gbk', fallback: true };
+      } catch (e) {
+        return { text: new TextDecoder('utf-8').decode(u8), encoding: 'utf-8', fallback: true };
+      }
     }
   };
 
