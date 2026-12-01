@@ -4,6 +4,13 @@
   "suiteFiles": 42,
   "totalAssertions": 7451,
   "gateCount": 64,
+  "bundleCaps": {
+    "backup": 30,
+    "import": 65,
+    "editor": 27,
+    "export": 30,
+    "__all__": 131
+  },
   "counts": {
     "smoke-test.mjs": 831,
     "a11y.test.mjs": 136,

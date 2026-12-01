@@ -48,6 +48,25 @@ const suiteFiles = fs.readdirSync(__dirname)
   .sort();
 const runOrder = ['smoke-test.mjs', ...suiteFiles];
 
+/* ---------- 1b. 按需包体积上限（机器可读，唯一来源是 check-bundle-size.mjs 的 LIMITS） ----------
+ * 这里**不复制**上限数字，只从脚本源码解析 `const LIMITS = { … }`：
+ *   - 脚本、基线、BENCH.md 三处必须一致，改任一处而另两处没跟都会红；
+ *   - BENCH.md 只保留一行固定形状的锚点，叙述段可以随便改格式而不影响判定；
+ *   - 解析失败 = 判据失效，直接红（不允许「解析不到就算过」）。 */
+const BUNDLE_CAP_SOURCE = 'scripts/check-bundle-size.mjs';
+const BUNDLE_CAP_ORDER = ['backup', 'import', 'editor', 'export', '__all__'];
+function readBundleCaps() {
+  const src = fs.readFileSync(path.join(ROOT, BUNDLE_CAP_SOURCE), 'utf8');
+  const block = src.match(/const LIMITS\s*=\s*\{([\s\S]*?)\n\};/);
+  if (!block) return null;
+  const caps = {};
+  block[1].replace(/([A-Za-z_$][\w$]*)\s*:\s*(\d+)/g, (_, k, v) => { caps[k] = Number(v); return ''; });
+  return BUNDLE_CAP_ORDER.every((k) => Number.isInteger(caps[k])) ? caps : null;
+}
+/* BENCH.md 里的固定锚点（格式固定、位置任意）：
+ *   backup 30 / import 65 / editor 27 / export 30 / 全包去重 131 */
+const BUNDLE_CAP_ANCHOR = /backup (\d+) \/ import (\d+) \/ editor (\d+) \/ export (\d+) \/ 全包去重 (\d+)/;
+
 /* ---------- 2. 首屏静态体积（始终实时，廉价） ----------
  * 口径（P0-03a，H-02）：
  *   ① gzip 前把 `\r\n` 归一为 `\n`——否则同一内容在 CRLF 工作区与 LF 检出上字节不同，
@@ -81,6 +100,40 @@ function measureFirstScreen() {
     gzipKB: (gzipBytes / 1024).toFixed(1),
     measure: { newline: 'lf', gzipLevel: 9, node: process.version, zlib: process.versions.zlib }
   };
+}
+
+/** 按需包上限三方对账：`check-bundle-size.mjs` 的 LIMITS = 基线 bundleCaps = BENCH.md 锚点。
+ *  只比其中两方不够：手改基线、手改文档、改脚本没跟，三种漂移各自都能只动一方而看着像一致。
+ *  锚点缺失也判红——文档改格式把这行弄没了，等于这个数字从此不再被复算。 */
+function bundleCapProblems(base, caps, docText) {
+  const out = [];
+  if (!caps) {
+    out.push(BUNDLE_CAP_SOURCE + ' 里解析不到 `const LIMITS = { … }`：按需包上限失去单一来源');
+    return out;
+  }
+  const b = base && base.bundleCaps;
+  if (!b) {
+    out.push('基线缺少 bundleCaps（按需包上限）：运行 node scripts/docs-check.mjs --write 写入');
+  } else {
+    BUNDLE_CAP_ORDER.forEach((k) => {
+      if (Number(b[k]) !== caps[k]) {
+        out.push('基线 bundleCaps.' + k + '=' + b[k] + ' 与 ' + BUNDLE_CAP_SOURCE + ' 的 ' + caps[k]
+          + ' 不一致（上限改了就 --write 同步基线）');
+      }
+    });
+  }
+  const m = docText.match(BUNDLE_CAP_ANCHOR);
+  if (!m) {
+    out.push('docs/BENCH.md 缺少按需包上限锚点（形如 `backup N / import N / editor N / export N / 全包去重 N`）：'
+      + '数字不再被复算');
+  } else {
+    BUNDLE_CAP_ORDER.forEach((k, i) => {
+      if (Number(m[i + 1]) !== caps[k]) {
+        out.push('docs/BENCH.md 的 ' + k + ' 上限写着 ' + m[i + 1] + '，' + BUNDLE_CAP_SOURCE + ' 是 ' + caps[k]);
+      }
+    });
+  }
+  return out;
 }
 
 /** 基线 firstScreen 是否与实测一致（P0-03a：写进基线就必须被读、被比） */
@@ -496,6 +549,31 @@ if (SELFTEST) {
       )
     },
     {
+      // 按需包上限：文档锚点被改必须红（改格式把锚点弄丢也算，走下一个用例）
+      name: 'BENCH.md 按需包上限锚点与脚本不一致必须红',
+      hit: () => bundleCapProblems(
+        { bundleCaps: { backup: 30, import: 65, editor: 27, export: 30, __all__: 131 } },
+        { backup: 30, import: 65, editor: 27, export: 30, __all__: 131 },
+        '现行上限：backup 30 / import 65 / editor 27 / export 30 / 全包去重 130\n'
+      ).length > 0
+    },
+    {
+      name: 'BENCH.md 缺按需包上限锚点必须红（数字不再被复算）',
+      hit: () => bundleCapProblems(
+        { bundleCaps: { backup: 30, import: 65, editor: 27, export: 30, __all__: 131 } },
+        { backup: 30, import: 65, editor: 27, export: 30, __all__: 131 },
+        '上限表已被改成散文，锚点没了\n'
+      ).length > 0
+    },
+    {
+      name: '按需包上限三方一致不得误杀',
+      hit: () => bundleCapProblems(
+        { bundleCaps: { backup: 30, import: 65, editor: 27, export: 30, __all__: 131 } },
+        { backup: 30, import: 65, editor: 27, export: 30, __all__: 131 },
+        '现行上限：backup 30 / import 65 / editor 27 / export 30 / 全包去重 131\n'
+      ).length === 0
+    },
+    {
       name: '首屏基线只减不增：持平与降低都允许',
       hit: () => firstScreenRaiseProblem(
         { firstScreen: { gzipKB: '345.1', rawKB: '918.2' } },
@@ -604,6 +682,9 @@ if (MODE !== 'write' && fs.existsSync(BASELINE)) {
   firstScreenProblems(baseFs, firstScreen).forEach((p) => problems.push(p));
 }
 
+/* 按需包上限：单一来源（check-bundle-size.mjs 的 LIMITS），--write 时写进基线 */
+const bundleCaps = readBundleCaps();
+
 if (MODE === 'write') {
   const prevBase = fs.existsSync(BASELINE) ? JSON.parse(fs.readFileSync(BASELINE, 'utf8')) : null;
   if (!ARGS.has('--allow-first-screen-raise')) {
@@ -620,10 +701,19 @@ if (MODE === 'write') {
     totalAssertions,
     gateCount,
     counts,
+    bundleCaps,
     firstScreen
   };
   fs.writeFileSync(BASELINE, JSON.stringify(payload, null, 2) + '\n');
   console.log('已写入基线 ' + path.relative(ROOT, BASELINE));
+}
+
+/* 按需包上限：脚本 / 基线 / BENCH.md 三方一致（static 模式同样执行，不跑套件也守得住）。 */
+if (fs.existsSync(BASELINE) && MODE !== 'write') {
+  const baseCaps = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
+  bundleCapProblems(baseCaps, bundleCaps, readDoc('docs/BENCH.md').text).forEach((p) => problems.push(p));
+} else if (MODE !== 'write') {
+  problems.push('缺少基线 ' + path.relative(ROOT, BASELINE) + '：按需包上限无从对账');
 }
 
 // 判据跟着文档走：拆分后（TESTING / BENCH）数字仍在，就必须仍在被复算的范围内。

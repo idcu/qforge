@@ -1,19 +1,34 @@
 #!/usr/bin/env node
 /* check-ngm.mjs —— 消费方公共模块接线自检（零第三方依赖）
  *
- * 断言五件事：
+ * 断言六件事：
  *   1. ngm.json 的 schemaVersion 为 3、每条依赖 ↔ ngm.lock 的模块条目一一对应，版本一致；
  *   2. ngm.vendor 下的物理模块目录与 lock 一一对应，无未登记模块；
  *   3. 源码/入口里出现的 ngm.vendor 路径都能归到已登记的 subPath；
  *   4. .ngm-version 与 lockfileVersion 3.0.0 存在且格式合理；
- *   5. lock 条目的 requiredBy 为数组（lock v3 恒写依赖图的直接边）。
+ *   5. lock 条目的 requiredBy 为数组（lock v3 恒写依赖图的直接边）；
+ *   6. vendor **实际字节**与仓库内清单 `scripts/ngm-vendor-digest.json` 一致。
+ *
+ * 第 6 条的边界（必须诚实写明）：lock 的 moduleDigest 由 ngm 对 commit tree 计算，
+ * `ngm verify --content` 才是来源证明；本脚本不调用 ngm，用仓库内 sha256 清单兜底。
+ * 于是「有人手改了 vendor 文件」本地/CI 都会红并指出具体文件，而不必依赖本机装没装 ngm。
+ * 清单的 lockModuleDigest 复制自 ngm.lock：lock 重新锁定而清单未刷新也会红。
+ * 这段与 plotpin 的同名门禁同构——判据脚本**刻意不抽**成公共模块（各自的消费方约束不同，
+ * 理由见 ngm-repo 的 `docs/decisions/0001-what-we-did-not-extract.md` §3.1）。
+ *
+ * 用法：
+ *   node scripts/check-ngm.mjs                     校验（默认；verify:fast 第一道）
+ *   node scripts/check-ngm.mjs --update-vendor-digest --reason "升级说明"
+ *       按当前 vendor 字节重写清单（改 vendor 后必须执行；CI 禁止，必须留原因）
+ *   node scripts/check-ngm.mjs --selftest          三种清单缺失的负例
  *
  * 只读；不调用 ngm，不访问网络。CI 与本地测试都可直接运行。
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 /* --root 仅供 --selftest 在临时根上构造「缺文件」负例；默认仍是仓库根。 */
@@ -95,6 +110,75 @@ function isSemver(v) {
 function semverFromRef(ref) {
   const m = String(ref || '').match(/\/v([0-9]+(?:\.[0-9]+){2}(?:-[0-9A-Za-z.-]+)?)$/);
   return m ? m[1] : null;
+}
+
+/* ---- vendor 字节锚定：清单里的 sha256 与 vendor 实际文件逐字节对 ----
+   算法说明写进清单本身并被校验：换了算法（例如改成 sha1）时必须重跑 --update-vendor-digest，
+   否则「清单还是旧的、判据已经变了」会静默变成永远绿。 */
+const VENDOR_DIGEST_PATH = 'scripts/ngm-vendor-digest.json';
+const VENDOR_HISTORY_PATH = 'scripts/ngm-vendor-digest-history.json';
+const VENDOR_DIGEST_ALGORITHM = 'sha256 per file; module digest = sha256 of sorted "<rel>\\0<fileSha256>\\n"';
+const sha256 = (buf) => 'sha256:' + createHash('sha256').update(buf).digest('hex');
+const digestHex = (s) => createHash('sha256').update(s).digest('hex');
+/* 用 execFileSync 传参数数组：走 cmd.exe 的字符串形式里 `^{commit}` 的 `^` 会被当转义符吃掉，
+   祖先校验会永远落到「对象不存在」的降级分支（等于没校验）。 */
+const gitOut = (args) => {
+  try { return execFileSync('git', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); }
+  catch (_) { return ''; }
+};
+const gitOk = (args) => {
+  try { execFileSync('git', args, { cwd: ROOT, stdio: 'ignore' }); return true; }
+  catch (_) { return false; }
+};
+
+function listModuleFiles(dir, base = dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const name of fs.readdirSync(dir).sort()) {
+    const abs = path.join(dir, name);
+    if (fs.statSync(abs).isDirectory()) listModuleFiles(abs, base, out);
+    else out.push({ abs, rel: path.relative(base, abs).replace(/\\/g, '/') });
+  }
+  return out;
+}
+
+/** 模块 vendor 目录的实际文件哈希与聚合摘要 */
+function moduleVendorState(subPath) {
+  const dir = path.join(ROOT, 'ngm.vendor', VENDOR_REPO, subPath);
+  const files = {};
+  for (const f of listModuleFiles(dir)) files[f.rel] = sha256(fs.readFileSync(f.abs));
+  const canonical = Object.keys(files).sort().map((r) => `${r}\0${files[r]}\n`).join('');
+  return { dir, files, digest: sha256(Buffer.from(canonical, 'utf8')) };
+}
+
+/* 重写清单必须留痕：history 每条由前一条 hash 串联，改任意字段或删条目都会断链，
+   --check 同时要求最后一条与当前清单一致。重写它的人只能「加一条」，不能「改成对的」。 */
+const historyPath = () => path.join(ROOT, VENDOR_HISTORY_PATH);
+function readVendorHistory() {
+  const p = historyPath();
+  if (!fs.existsSync(p)) return { version: 1, entries: [] };
+  try {
+    const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!doc || !Array.isArray(doc.entries)) throw new Error('entries 必须为数组');
+    return doc;
+  } catch (e) {
+    fail(`${VENDOR_HISTORY_PATH} 不合法：${e.message}`);
+    return { version: 1, entries: [] };
+  }
+}
+const chainHash = (prevHash, entry) => {
+  const { hash, ...rest } = entry;
+  return digestHex(prevHash + '\n' + JSON.stringify(rest));
+};
+function verifyVendorHistory(doc) {
+  let prev = 'genesis';
+  doc.entries.forEach((e, i) => {
+    if (!e || !e.reason) fail(`${VENDOR_HISTORY_PATH} 第 ${i + 1} 条缺少 reason`);
+    if (!e.head) fail(`${VENDOR_HISTORY_PATH} 第 ${i + 1} 条缺少 head`);
+    const want = chainHash(prev, e);
+    if (e.hash !== want) fail(`${VENDOR_HISTORY_PATH} 第 ${i + 1} 条哈希断链（历史被改写）`);
+    prev = e.hash;
+  });
+  return doc.entries.length ? doc.entries[doc.entries.length - 1] : null;
 }
 
 function walkFiles(dir, out) {
@@ -299,6 +383,111 @@ if (project && lock) {
     }
     for (const subPath of declared.keys()) {
       if (!refCount.has(subPath)) warn(`${subPath} 没有在源码/入口中以字面路径出现（可能由动态路径拼接）`);
+    }
+
+    /* ---- 6. vendor 实际字节 ↔ 仓库内 sha256 清单 ----
+       结构性检查（目录在、版本对）只能发现「少装/错版」，发现不了「文件被手改一行」：
+       vendor 是随包分发的第三方字节，改了它等于改了上游结论却没有任何痕迹。
+       这里逐文件比字节，红了直接指出被改的是哪个文件。 */
+    if (process.argv.includes('--update-vendor-digest')) {
+      const ri = process.argv.indexOf('--reason');
+      const reason = ri >= 0 ? String(process.argv[ri + 1] || '').trim() : '';
+      const isCI = !!(process.env.GITHUB_ACTIONS || process.env.GITEE_CI || process.env.GITLAB_CI
+        || process.env.JENKINS_URL || process.env.BUILDKITE || process.env.TF_BUILD);
+      if (isCI) {
+        fail('CI 禁止重写 vendor 摘要：请在本地终端执行 --update-vendor-digest --reason "<说明>" 并提交');
+      } else if (!reason) {
+        fail('--update-vendor-digest 必须提供 --reason "<升级说明>"');
+      } else {
+        const doc = { algorithm: VENDOR_DIGEST_ALGORITHM, modules: {} };
+        for (const subPath of declared.keys()) {
+          const v = moduleVendorState(subPath);
+          if (!fs.existsSync(v.dir)) continue;       /* 缺目录已在上面 fail */
+          doc.modules[subPath] = {
+            version: declared.get(subPath).version,
+            lockModuleDigest: (locked.get(subPath) || {}).moduleDigest || '',
+            digest: v.digest,
+            files: v.files
+          };
+        }
+        fs.writeFileSync(path.join(ROOT, VENDOR_DIGEST_PATH), JSON.stringify(doc, null, 2) + '\n');
+        const history = readVendorHistory();
+        const prevHash = history.entries.length ? history.entries[history.entries.length - 1].hash : 'genesis';
+        const modules = {};
+        for (const subPath of Object.keys(doc.modules).sort()) modules[subPath] = doc.modules[subPath].digest;
+        const entry = { at: new Date().toISOString(), head: gitOut(['rev-parse', 'HEAD']), reason, modules };
+        entry.hash = chainHash(prevHash, entry);
+        history.entries.push(entry);
+        fs.writeFileSync(historyPath(), JSON.stringify(history, null, 2) + '\n');
+        console.log(`check-ngm: 已重写 ${VENDOR_DIGEST_PATH}（${Object.keys(doc.modules).length} 个模块 / `
+          + `${Object.values(doc.modules).reduce((n, m) => n + Object.keys(m.files).length, 0)} 个文件）`);
+        console.log(`check-ngm: 已追加 ${VENDOR_HISTORY_PATH}（第 ${history.entries.length} 条，head ${entry.head.slice(0, 8) || '未知'}；请提交两份文件）`);
+      }
+    } else {
+      const doc = readJson(VENDOR_DIGEST_PATH);
+      if (doc) {
+        if (doc.algorithm !== VENDOR_DIGEST_ALGORITHM) {
+          fail(`${VENDOR_DIGEST_PATH} 的算法说明已变化：请重跑 --update-vendor-digest`);
+        }
+        let verifiedFiles = 0;
+        for (const subPath of declared.keys()) {
+          const rec = (doc.modules || {})[subPath];
+          if (!rec) {
+            fail(`vendor 摘要清单缺少模块：${subPath}（运行 node scripts/check-ngm.mjs --update-vendor-digest）`);
+            continue;
+          }
+          const lockDigest = (locked.get(subPath) || {}).moduleDigest || '';
+          if (rec.lockModuleDigest !== lockDigest) {
+            fail(`${subPath} 的 lock moduleDigest 与清单记录不一致（lock 已重新锁定？请重跑 --update-vendor-digest）`);
+          }
+          const v = moduleVendorState(subPath);
+          const listed = rec.files || {};
+          const changed = [], missing = [], extra = [];
+          for (const [r, hash] of Object.entries(listed)) {
+            if (!(r in v.files)) missing.push(r);
+            else if (v.files[r] !== hash) changed.push(r);
+          }
+          for (const r of Object.keys(v.files)) if (!(r in listed)) extra.push(r);
+          if (changed.length || missing.length || extra.length) {
+            fail(`${subPath} 的 vendor 字节与清单不一致：改动 ${changed.length} / 缺失 ${missing.length} / 新增 ${extra.length}`
+              + `（${[...changed, ...missing, ...extra].slice(0, 3).join('、')}）—— vendor 是上游字节，不许手改`);
+          } else if (rec.digest !== v.digest) {
+            fail(`${subPath} 的模块聚合摘要与清单不一致（请重跑 --update-vendor-digest）`);
+          }
+          verifiedFiles += Object.keys(listed).length;
+        }
+        for (const subPath of Object.keys(doc.modules || {})) {
+          if (!declared.has(subPath)) fail(`vendor 摘要清单登记了未声明模块：${subPath}`);
+        }
+        console.log(`check-ngm: vendor 字节锚定 ${verifiedFiles} 个文件 / ${Object.keys(doc.modules || {}).length} 个模块`
+          + '（moduleDigest 由 ngm verify --content 重放；此处是离线字节兜底）');
+      }
+      const history = readVendorHistory();
+      const last = verifyVendorHistory(history);
+      if (!last) {
+        fail(`缺少 ${VENDOR_HISTORY_PATH}：请用 --update-vendor-digest --reason "<说明>" 重写并提交`);
+      } else {
+        const doc2 = readJson(VENDOR_DIGEST_PATH);
+        if (doc2) {
+          const modules = {};
+          for (const subPath of Object.keys(doc2.modules || {}).sort()) modules[subPath] = doc2.modules[subPath].digest;
+          if (JSON.stringify(modules) !== JSON.stringify(last.modules || {})) {
+            fail(`${VENDOR_HISTORY_PATH} 最后一条与当前 vendor 摘要清单不一致（清单被改但未留痕？）`);
+          }
+        }
+        const cur = gitOut(['rev-parse', 'HEAD']);
+        if (!cur) {
+          /* 非 git 检出（源码归档、门禁牙齿用的破坏副本）：链哈希仍能防改写，
+             祖先关系无从校验，降级为告警而不是硬红。 */
+          warn(`${VENDOR_HISTORY_PATH} 的 head 无法校验：当前目录不是 git 检出（链哈希校验仍生效）`);
+        } else if (last.head && last.head !== cur) {
+          if (!gitOk(['cat-file', '-e', String(last.head)])) {
+            warn(`${VENDOR_HISTORY_PATH} 的 head ${String(last.head).slice(0, 8)} 不在当前克隆中，跳过祖先校验`);
+          } else if (!gitOk(['merge-base', '--is-ancestor', String(last.head), cur])) {
+            fail(`${VENDOR_HISTORY_PATH} 最后一条的 head ${String(last.head).slice(0, 8)} 不是当前 HEAD 的祖先`);
+          }
+        }
+      }
     }
 
     const ngmVersion = fs.existsSync(versionFile) ? fs.readFileSync(versionFile, 'utf8').trim() : '(missing)';

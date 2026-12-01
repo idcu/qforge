@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "at": "2026-12-01T12:30:33.023Z",
+      "head": "a1aabaac6a357ad1ae1dc096ca20385c8e926441",
+      "reason": "首次把 vendor 字节锚定接入 verify:fast 前置",
+      "modules": {
+        "packages/core/assets": "sha256:38261462ab3c73c89e722d5549cc6bbfe2ad4a43470da5ae03eb80d3cece09a3",
+        "packages/core/base64": "sha256:ec3e590cbf90b819c494e455840527a650df2474a12033de035bcc57a89c3918",
+        "packages/core/fsrs": "sha256:d0f0f3f38a0b1aa734c076a85cde8cfe40c59f266073e2fac71a65989450d3c2",
+        "packages/core/rich-text": "sha256:d7a773487e4aac37eaf1eb92370e53010de5887dc4548a7fba1794861eb9d2d3",
+        "packages/core/util": "sha256:4a56ed66585d30d8eeece52341d7eb65f790befc5d8e1aedbf3ac184061b09c4",
+        "packages/format/dsv": "sha256:cb51268dc858efc1d68ec843784d16550dccf7f41c76503b50389600a98c93d9",
+        "packages/format/sqlite-read": "sha256:12475c3921a177bb3a1c5f632f9d988bd227633a86cb64ad6a667ed3320c824d",
+        "packages/format/xlsx-read": "sha256:d5e390f3a6f8ff65e68c9d987823280298d14c1f45516cfa8d29fda8926b0a96",
+        "packages/format/xml-lite": "sha256:c0f475865558e576ce6cfdf7c29c3a9da71fc246b2c57b9cc956909b87b986cd",
+        "packages/format/zip": "sha256:e31147d934ce14d1ff6e8ec352ad3124fffe0ffee94d6d77944287bfcfbb437a"
+      },
+      "hash": "b8b131877aea85b6bff721e00debfa0209cd9833c3a7f6c240f54f64414ae72a"
+    }
+  ]
+}

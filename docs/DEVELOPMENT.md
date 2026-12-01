@@ -25,7 +25,17 @@
 | **ngm 工具链版本** | `.ngm-version` | 只在升级 ngm CLI / 重新 vendor 工具链时变；当前钉住正式版 `0.103.0`（只要求是合法 semver） | 不随应用发版；应用版本回退与它无关 |
 | **ngm 工程清单版本** | `ngm.json` 的 `version` | ngm 工程自身的清单演进（需要时才动） | 与应用版本无关，发版时**不要**顺手改；`check-ngm.mjs` 也不拿它与应用版本比对 |
 
-**门禁边界**（避免以后误加规则）：`check-release.mjs` 只比对「应用版本 ↔ `CONFIG.VERSION` ↔ 台账 / SW 缓存」，不读 `ngm.json` 与 `.ngm-version`；`check-ngm.mjs` 只比对「`ngm.json` ↔ `ngm.lock` ↔ `ngm.vendor` ↔ 适配层清单」，不比对任何版本号大小。两者互不引用，也不存在「三号一致」的判据。
+**门禁边界**（避免以后误加规则）：`check-release.mjs` 只比对「应用版本 ↔ `CONFIG.VERSION` ↔ 台账 / SW 缓存」，不读 `ngm.json` 与 `.ngm-version`；`check-ngm.mjs` 只比对「`ngm.json` ↔ `ngm.lock` ↔ `ngm.vendor` ↔ 适配层清单 ↔ vendor 文件字节（`scripts/ngm-vendor-digest.json`）」，不比对任何版本号大小。两者互不引用，也不存在「三号一致」的判据。
+
+**vendor 字节锚定**（2026-12-01 接入，是 `verify:fast` 的第一道）：`ngm.vendor/**` 是上游随包分发的字节，手改一行就等于改了上游结论却没有任何痕迹，而结构检查（目录在、版本对）发现不了。所以 `check-ngm.mjs` 逐文件比 sha256，红了会直接指出被改的文件名。改 vendor 的唯一合法路径：
+
+```bash
+ngm install --dir=D:\os\proj\js\qforge --allow-fresh        # 先按 ngm.json 重装
+node scripts/check-ngm.mjs --update-vendor-digest --reason "升级 <模块> 到 <版本>"
+# 提交 scripts/ngm-vendor-digest.json 与 ngm-vendor-digest-history.json（后者是哈希链账本，只能追加）
+```
+
+`--update-vendor-digest` 在 CI 里被拒（环境变量判定），且必须给 `--reason`；账本每条由前一条哈希串联，改任何字段或删条目都会断链。来源证明仍以 `ngm verify --content` 为准（重放 lock 里的 `moduleDigest`），本地清单是离线兜底。
 
 ### 0.2 发版节奏：应用版本按 semver 前进，CACHE 每批独立递增
 
